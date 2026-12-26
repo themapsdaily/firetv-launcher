@@ -1158,10 +1158,39 @@ public final class Home extends Activity {
         });
         it[2] = panel.toggle(R.drawable.p_volume, "Half-step volume", !off("volume.off"), () -> it[2].on(flip("volume.off")));
         panel.rule();
+        if (Feed.hasShelves(this)) {
+            refreshRow = panel.row(R.drawable.p_refresh, "Refresh now", refreshWords(), this::refreshNow);
+        }
         final int settings = panel.count();
         panel.row(R.drawable.p_home, "Home settings", "Name, city, apps", () -> settingsPage(settings, 0));
         panel.row(R.drawable.p_sliders, "Fire TV settings", "", this::openSettings);
         openPanel(at);
+    }
+
+    /** The quick panel's "Refresh now", kept so a refresh that ends while the panel is open can say so. */
+    private Panel.Item refreshRow;
+
+    /** Fetches the streaming shelves again, so what was just rated or listed on GoodWatch counts. */
+    private void refreshNow() {
+        if (Feed.shelving()) return;
+        Feed.refreshShelves(this, ok -> ui.post(() -> {
+            if (isDestroyed()) return;
+            if (refreshRow != null) refreshRow.value(ok ? refreshWords() : "Did not work");
+            if (hasWindowFocus()) say(ok ? "Shelves updated" : "Could not refresh the shelves");
+            if (!ok) return;
+            shelfKey = null;
+            if (Watcher.onChange != null) updateShelf();     // Home is in front; otherwise onResume does it
+        }));
+        refreshRow.value(refreshWords());
+        say("Refreshing, this takes a few minutes");
+    }
+
+    private String refreshWords() {
+        if (Feed.shelving()) return "Refreshing...";
+        long at = Feed.shelvesAt(this);
+        if (at == 0) return "";
+        return new java.text.SimpleDateFormat(android.text.format.DateUtils.isToday(at) ? "h:mm a" : "EEE h:mm a",
+                java.util.Locale.ENGLISH).format(new java.util.Date(at));
     }
 
     private View quickHeader() {

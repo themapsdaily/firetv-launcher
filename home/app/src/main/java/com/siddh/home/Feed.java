@@ -239,8 +239,9 @@ final class Feed {
                 if (now - p.getLong("images.at", 0) > IMAGES_EVERY_MS
                         || !Rotation.day(now, zone).equals(Rotation.day(p.getLong("images.at", 0), zone))) {
                     loadSeen(c);
-                    boolean ok = fetchPool(c);
-                    ok &= fetchServices(c);
+                    boolean ok = fetchPool(c), shelves = fetchServices(c);
+                    ok &= shelves;
+                    if (shelves) p.edit().putLong("shelves.at", System.currentTimeMillis()).apply();
                     if (Apps.installed(c, FANCODE)) fetchF1(c);
                     if (Apps.installed(c, SPOTIFY)) fetchCharts(c);
                     if (ok) p.edit().putLong("images.at", now).apply();
@@ -249,6 +250,47 @@ final class Feed {
                 if (changed && done != null) done.run();
             } finally {
                 busy = false;
+            }
+        });
+    }
+
+    private static volatile boolean shelving;
+
+    /** Whether a refresh asked for with {@link #refreshShelves} is under way. */
+    static boolean shelving() {
+        return shelving;
+    }
+
+    /** Whether the streaming shelves have anywhere to come from. */
+    static boolean hasShelves(Context c) {
+        return GoodWatch.connected(c) || has(Apps.prefs(c).getString("tmdb", ""));
+    }
+
+    /** When the streaming shelves were last fetched, or 0. */
+    static long shelvesAt(Context c) {
+        SharedPreferences p = Apps.prefs(c);
+        return p.getLong("shelves.at", p.getLong("images.at", 0));
+    }
+
+    /**
+     * Fetches the streaming shelves now, after any refresh already running, and tells {@code done}
+     * on the background thread whether it worked. If GoodWatch fails the shelves stay as they are.
+     */
+    static void refreshShelves(Context context, java.util.function.Consumer<Boolean> done) {
+        final Context c = context.getApplicationContext();
+        if (shelving) return;
+        shelving = true;
+        net.execute(() -> {
+            boolean ok = false;
+            try {
+                loadSeen(c);
+                ok = GoodWatch.connected(c) ? fetchGoodWatch(c, Apps.prefs(c).getString("tmdb", "")) > 0 : fetchServices(c);
+                if (ok) Apps.prefs(c).edit().putLong("shelves.at", System.currentTimeMillis()).apply();
+            } catch (IOException | JSONException e) {
+                Log.w(TAG, "refresh now: " + e.getMessage());
+            } finally {
+                shelving = false;
+                done.accept(ok);
             }
         });
     }
@@ -566,8 +608,9 @@ final class Feed {
      * films, series and recent Indian titles, and whatever on the watchlist streams there. Ranked by
      * taste match, score, GoodWatch's own order and the day's nudge; watchlist titles lead, then
      * titles close to one the owner loved ({@link #becauseLoved}), at most three to a shelf.
+     * Returns how many shelves it filled.
      */
-    private static void fetchGoodWatch(Context c, String key) throws IOException, JSONException {
+    private static int fetchGoodWatch(Context c, String key) throws IOException, JSONException {
         String today = Rotation.day(System.currentTimeMillis(), TimeZone.getDefault());
         java.util.Set<String> resting = resting(c, today), taken = new java.util.HashSet<>(resting);
         java.util.Map<Integer, JSONArray> because = becauseLoved(c, key, today);
@@ -624,6 +667,7 @@ final class Feed {
         }
         remember(c, today, taken, resting);
         Log.w(TAG, "goodwatch: " + shelves + " shelves");
+        return shelves;
     }
 
     /** Loved titles that lead to suggestions each day, and how many close titles each is asked for. */

@@ -17,12 +17,26 @@ final class Taste {
 
     /**
      * The Dark Knight trilogy, The Shawshank Redemption, Interstellar, Oppenheimer, Project Hail
-     * Mary, The Dictator, Senna (2010).
+     * Mary, The Dictator, Senna (2010), Dune, Dune: Part Two, Dune: Part Three, Avengers: Doomsday.
      */
-    static final int[] SEEN_MOVIE = {155, 272, 49026, 278, 157336, 872585, 687163, 76493, 58496};
+    static final int[] SEEN_MOVIE = {155, 272, 49026, 278, 157336, 872585, 687163, 76493, 58496,
+            438631, 693134, 1170608, 1003596};
 
-    /** Watchlist, shown first wherever it streams: The Godfather, Inception, Dune, Dune: Part Two, Ford v Ferrari. */
-    static final int[] WANT_MOVIE = {238, 27205, 438631, 693134, 359724};
+    /**
+     * Loved, favourites first: TMDB's recommendations for these join the shelves, marked "Because
+     * you loved ...". Id, title, how many recommendations to take, and how well they fit (a
+     * watchlist title is 2, a title with the owner's keywords 1).
+     */
+    static final Object[][] LOVED_MOVIE = {
+            {1170608, "Dune: Part Three", 4, 1.6},
+            {687163, "Project Hail Mary", 4, 1.6},
+            {693134, "Dune: Part Two", 2, 1.3},
+            {438631, "Dune", 2, 1.3},
+            {1003596, "Avengers: Doomsday", 2, 1.3},
+    };
+
+    /** Watchlist, shown first wherever it streams: The Godfather, Inception, Ford v Ferrari. */
+    static final int[] WANT_MOVIE = {238, 27205, 359724};
 
     /**
      * TMDB keywords, any of which marks a title as "your kind of thing": dark comedy, black comedy,
@@ -74,5 +88,24 @@ final class Taste {
             "File:Villeneuvette, Hérault 02.jpg",
             "File:01 Gorges du Tarn Roc des Hourtous.jpg",
             "File:018 Human looking at the stars during Perseids with the Milky Way in the background Photo by Giles Laurent.jpg",
+    };
+
+    /**
+     * Wikimedia Commons pictures behind the Sports view, a few of each sport at a time: cricket,
+     * Formula 1, tennis. Chosen by eye (2026-12-26): the ground or the track in view, no portraits.
+     */
+    static final String[][] PHOTOS_SPORT = {
+            {"File:Cricket match and Marina Bay Sands Hotel in Singapore.jpg",
+                    "File:MCG at night from Eureka Tower.jpg",
+                    "File:Wankhede Stadium.jpg",
+                    "File:Lords 7.jpg"},
+            {"File:1 singapore f1 night race 2012 city skyline.jpg",
+                    "File:2013 Monaco Grand Prix - Sunday (15272209777).jpg",
+                    "File:Spa 2008 before start.jpg",
+                    "File:Suspended starting grid 2012 Malaysia.jpg"},
+            {"File:The Centre Court, Wimbledon.jpg",
+                    "File:Court Philippe Chatrier, 2011 Roland Garros.jpg",
+                    "File:Court Philippe-Chatrier 2023.jpg",
+                    "File:Australian Open 2007 Night Session.JPG"},
     };
 }

@@ -22,7 +22,7 @@ import android.view.animation.OvershootInterpolator;
  * focused tile ever animates, and nothing runs once it has settled.
  */
 final class Tile extends View {
-    static final float FOCUS_SCALE = 1.12f;
+    static final float FOCUS_SCALE = 1.08f;
 
     final Apps.App app;
     private final Paint art = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);

@@ -88,7 +88,7 @@ final class Scores {
         pill.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(px(14));
-        bg.setColor(0xE60A0B0D);     // a floating tile, like Home's status bar
+        bg.setColor(0xF70A0B0D);     // nearly solid: open, it can lie over a title
         bg.setStroke(Math.max(1, px(1)), 0x1AFFFFFF);
         pill.setBackground(bg);
         pill.setVisibility(View.GONE);

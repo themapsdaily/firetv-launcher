@@ -42,7 +42,8 @@ import android.view.accessibility.AccessibilityEvent;
  * other apps, and knows from these window events which app is in front. It also sees remote keys
  * first, so the pill can be closed over any app.
  *
- * Being always running, it also hosts the half-step volume control ({@link Volume}).
+ * Being always running, it also hosts the half-step volume control ({@link Volume}) and the sleep
+ * timer, which pauses what is playing and puts the TV to sleep.
  */
 public final class Guard extends AccessibilityService {
     static final String AMAZON = "com.amazon.tv.launcher";
@@ -66,9 +67,57 @@ public final class Guard extends AccessibilityService {
     private View cover;
     private Scores scores;
     private Volume volume;
+    /** When the sleep timer ends (uptime clock), 0 when off. */
+    private long sleepAt;
+    private final Runnable sleep = this::sleep;
+    private final Runnable sleepSoon = () -> android.widget.Toast.makeText(this, "Going to sleep in a minute", android.widget.Toast.LENGTH_LONG).show();
+    /** Switched off by hand: the timer must not cut short the next evening. */
+    private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            setSleep(0);
+        }
+    };
     private long lastLaunch;
     private long buttonLaunch;
     private long selectAt;
+
+    /** Whether this device can be put to sleep from here (Android 9 on), and Guard is running to do it. */
+    static boolean canSleep() {
+        return android.os.Build.VERSION.SDK_INT >= 28 && running != null;
+    }
+
+    /** Minutes until the sleep timer ends, rounded up; 0 when off. */
+    static int sleepLeft() {
+        long at = running == null ? 0 : running.sleepAt;
+        return at == 0 ? 0 : (int) Math.max(1, (at - SystemClock.uptimeMillis() + 59_999) / 60_000);
+    }
+
+    /** Sleeps after {@code minutes}; 0 turns the timer off. */
+    static void sleepIn(int minutes) {
+        if (running != null) running.setSleep(minutes);
+    }
+
+    private void setSleep(int minutes) {
+        handler.removeCallbacks(sleep);
+        handler.removeCallbacks(sleepSoon);
+        long ms = minutes * 60_000L;
+        sleepAt = minutes == 0 ? 0 : SystemClock.uptimeMillis() + ms;
+        if (minutes == 0) return;
+        handler.postDelayed(sleep, ms);
+        handler.postDelayed(sleepSoon, ms - 60_000);
+    }
+
+    private void sleep() {
+        sleepAt = 0;
+        android.media.AudioManager audio = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE));
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE));
+        // A moment for the app to save where it stopped.
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            handler.postDelayed(() -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN), 1500);
+        }
+    }
 
     /** Lets Amazon's home stay on screen until the user leaves it. */
     static void pause() {
@@ -129,12 +178,15 @@ public final class Guard extends AccessibilityService {
         scores = new Scores(this);
         scores.start();
         volume = new Volume(this);
+        registerReceiver(screenOff, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
     }
 
     @Override
     public void onDestroy() {
         handler.removeCallbacks(uncover);
         handler.removeCallbacks(launch);
+        if (volume != null) unregisterReceiver(screenOff);
+        setSleep(0);
         if (scores != null) scores.stop();
         if (volume != null) volume.stop();
         if (cover != null) ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(cover);

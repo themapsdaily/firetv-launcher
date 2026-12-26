@@ -29,11 +29,14 @@ final class Apps {
     private static final List<String> SKIP = Arrays.asList(
             "tv.dumbtv.home", Guard.AMAZON, "com.amazon.firetv.troubleshooting");
 
-    /** First run order; anything else follows alphabetically. */
+    /**
+     * The owner's order (2026-12-26): the first five are the dock, the rest open the next row.
+     * Anything else follows alphabetically. {@link #XSTREAM} is matched by name, see {@link #place}.
+     */
+    private static final String XSTREAM = "xstream";
     private static final List<String> FIRST = Arrays.asList(
-            "com.amazon.firetv.youtube", "com.netflix.ninja", "com.amazon.firebat",
-            "com.fancode.tv", "in.startv.hotstar", "com.spotify.tv.android",
-            "com.onemainstream.sonyliv.android");
+            "com.amazon.firetv.youtube", "com.netflix.ninja", "com.amazon.firebat", "in.startv.hotstar", "com.fancode.tv",
+            "com.onemainstream.sonyliv.android", "com.apple.atve.amazon.appletv", XSTREAM, "com.spotify.tv.android");
 
     static final class App {
         final String pkg;
@@ -91,12 +94,18 @@ final class Apps {
         List<App> out = new ArrayList<>();
         for (App a : found.values()) if (!hidden.contains(a.pkg)) out.add(a);
         List<String> order = list(c, "order");
+        // Once, the order above goes ahead of one saved earlier; from then on moving apps wins.
+        boolean listed = !prefs(c).getBoolean("order.listed", false);
         Collator collator = Collator.getInstance();
         Collections.sort(out, (a, b) -> {
-            int ra = rank(order, a.pkg), rb = rank(order, b.pkg);
+            int ra = rank(order, a, listed), rb = rank(order, b, listed);
             if (ra != rb) return Integer.compare(ra, rb);
             return collator.compare(a.label.toString(), b.label.toString());
         });
+        if (listed) {
+            if (!order.isEmpty()) saveOrder(c, out);
+            prefs(c).edit().putBoolean("order.listed", true).apply();
+        }
         return out;
     }
 
@@ -114,11 +123,19 @@ final class Apps {
         return list(c, "hidden");
     }
 
-    private static int rank(List<String> order, String pkg) {
-        int i = order.indexOf(pkg);
+    /** Smaller comes first: the saved order, then {@link #FIRST}, or the other way round if {@code listed}. */
+    private static int rank(List<String> order, App a, boolean listed) {
+        int f = place(a.pkg, a.label.toString()), i = order.indexOf(a.pkg);
+        if (listed && f >= 0) return f - FIRST.size();
         if (i >= 0) return i;
-        int f = FIRST.indexOf(pkg);
         return f >= 0 ? 1000 + f : Integer.MAX_VALUE;
+    }
+
+    /** Where an app stands in {@link #FIRST}, or -1. */
+    static int place(String pkg, String label) {
+        int i = FIRST.indexOf(pkg);
+        boolean xstream = pkg.contains("airtel") || label.toLowerCase(java.util.Locale.ENGLISH).contains(XSTREAM);
+        return i < 0 && xstream ? FIRST.indexOf(XSTREAM) : i;
     }
 
     static void saveOrder(Context c, List<App> apps) {

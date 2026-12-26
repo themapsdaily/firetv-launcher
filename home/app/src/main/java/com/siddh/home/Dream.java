@@ -30,8 +30,7 @@ import java.util.Random;
 
 /**
  * The screensaver, after the iOS lock screen: a landscape photo drifting slowly, the date, a giant
- * clock, the weather, and a glass "now playing" bar while music or a video plays. Barlow Condensed,
- * like Home's status bar.
+ * clock, the weather, and a glass "now playing" bar while music or a video plays.
  */
 public final class Dream extends DreamService {
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -198,9 +197,9 @@ public final class Dream extends DreamService {
         TextClock date = new TextClock(this);
         date.setFormat12Hour("EEEE d MMMM");
         date.setFormat24Hour("EEEE d MMMM");
-        date.setTypeface(Fonts.file(this, "BarlowCondensed-SemiBold"));
+        date.setTypeface(outfit(600));
         date.setLetterSpacing(0.02f);
-        date.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(46));
+        date.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(40));
         date.setTextColor(0xF2FFFFFF);
         date.setIncludeFontPadding(false);
         date.setShadowLayer(px(18), 0, px(3), 0x99000000);
@@ -209,8 +208,8 @@ public final class Dream extends DreamService {
         TextClock clock = new TextClock(this);
         clock.setFormat12Hour("h:mm");
         clock.setFormat24Hour("H:mm");
-        clock.setTypeface(Fonts.file(this, "BarlowCondensed-Bold"));
-        clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, H * 0.34f);
+        clock.setTypeface(outfit(700));
+        clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, H * 0.28f);
         clock.setTextColor(0xE6EEF4FF);
         clock.setIncludeFontPadding(false);
         clock.setShadowLayer(px(40), 0, px(6), 0x80000000);
@@ -219,8 +218,8 @@ public final class Dream extends DreamService {
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2);
         cl.topMargin = px(2);
         f.addView(clock, cl);
-        TextView w = text(40, 500, 0xEBFFFFFF);    // a step below the date: the time leads
-        w.setTypeface(Fonts.file(this, "BarlowCondensed-SemiBold"));
+        TextView w = text(34, 600, 0xEBFFFFFF);    // a step below the date: the time leads
+        w.setTypeface(outfit(600));
         w.setLetterSpacing(0.02f);
         w.setGravity(Gravity.CENTER_VERTICAL);
         w.setCompoundDrawablePadding(px(16));

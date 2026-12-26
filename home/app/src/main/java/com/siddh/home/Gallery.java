@@ -221,7 +221,7 @@ final class Gallery extends View {
         glassFader.start();
     }
 
-    /** Darkens the pictures while the full app grid is up. */
+    /** Behind All apps: the picture melts into its blur and darkens. */
     void setGridMode(boolean on) {
         if (dimmer != null) dimmer.cancel();
         dimmer = ValueAnimator.ofFloat(dim, on ? 1f : 0f).setDuration(260);
@@ -246,6 +246,14 @@ final class Gallery extends View {
             return;
         }
         load(0, true);
+    }
+
+    int count() {
+        return items.size();
+    }
+
+    int index() {
+        return index;
     }
 
     void start() {
@@ -426,15 +434,16 @@ final class Gallery extends View {
             c.drawBitmap(shade, null, dst, shadePaint);
         }
         if (dim > 0f) {
-            fill.setColor(base);
-            fill.setAlpha((int) (225 * dim));
+            if (cur != null && !videoMode) picture(c, cur, cur.frost, dim, now, w, h);
+            fill.setColor(0xFF0A0B0F);
+            fill.setAlpha((int) (158 * dim));
             c.drawRect(0, 0, w, h, fill);
         }
         if (glass != null && glassAlpha > 0f) drawGlass(c, now, curAlpha, w, h);
 
         if (!running) return;
         // Nothing moves on screen under the grid's overlay or behind a video: draw no frames.
-        boolean hidden = videoMode || (dim >= 1f && (dimmer == null || !dimmer.isRunning()));
+        boolean hidden = videoMode || (dim >= 1f && curAlpha >= 1f && (dimmer == null || !dimmer.isRunning()));
         if (hidden) {
             freeze(now);
             return;

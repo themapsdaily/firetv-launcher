@@ -169,25 +169,25 @@ The TV says when a session is about to start, from Jolpica's session times. Whil
 
 **Goal:** a full-screen view of everything I follow: live matches, upcoming fixtures and recent results.
 
-**Status (2026-10-24): built**, in `Scoreboard.java`, after the owner's `sports-screen.html` design. Opened from the Sports tile in Home's status bar. Full match details and opening it over other apps are left.
+**Status (2026-10-24): built**, in `Scoreboard.java`, after the owner's `sports-screen.html` design. Opened from the quick panel (Up from the dock, then Sports). Redesigned 2026-12-26. Full match details and opening it over other apps are left.
 
 **Layout**
 - Two tabs: **Fixtures** (live matches first) and **Results**. No standings: not wanted (2026-10-24).
 - Three columns, one per sport: Cricket, Formula 1, WTA Tennis. Up and down move between cards and scroll the column; left and right move between sports. Cards near the bottom fade out.
-- Fixture card: tournament top-left, stage top-right, both sides with a flag, day and time on the right, venue in the footer. The next match has an accent border; later cricket fixtures are one-line rows.
-- F1: this weekend's sessions with day and time, the next one marked, the race on a red tint; then the next rounds. Results show the winner and podium with gaps, then earlier winners.
-- Results: scores with overs for cricket, the result spelled out ("India won by 4 wickets, 1 ball left"); set boxes for tennis, with RET for a retirement.
+- Fixture card: tournament top-left, stage top-right, both sides with a flag, day and time on the right, venue in the footer. Later cricket fixtures are one-line rows.
+- F1: this weekend's sessions with day and time, the next one marked, the race on a lighter row; then the next rounds. Results show medals for the winner and podium, with gaps, then earlier winners.
+- Results: scores with overs for cricket, the result spelled out ("India won by 4 wickets, 1 ball left"); set boxes for tennis, with "Ret." for a retirement.
 - Select opens a short detail panel (date, match, score, venue, status; or the F1 sessions or podium). Back closes it, then the view.
 
-**Look.** Near-black, one accent per sport (cricket #4C9BFF, F1 #FF4D3D, tennis #C8F24A), Outfit throughout, like the rest of the app. Flags for cricket and tennis, driver numbers in team colours for F1. A white ring marks focus. The earlier stadium background and glass panels were dropped for this design, which needs no blur and is light on the stick's GPU.
+**Look (2026-12-26).** Dark glass columns over a slow slideshow of cricket, F1 and tennis pictures (`Taste.PHOTOS_SPORT`, Wikimedia Commons, three of each a week) under a black veil. **No accent colours on cards: not wanted (2026-12-26)**; red is only for live. Outfit in two weights and five sizes, sentence case. Flags for cricket and tennis, driver numbers in team colours for F1. The date with a running clock under it, top right. A white ring marks focus.
 
-**Icons** (vector drawables): cricket ball, F1 flag, tennis ball, and a trophy for the Sports tile.
+**Pictures** (`drawable-nodpi`): a bat and ball, a racing car and a racket stand over their columns, a trophy marks the view. Each moves when its column is reached: the bat and racket swing, the car drives in.
 
 **Tasks**
 - [x] Local store for fixtures and results, so the view opens at once and works offline.
 - [x] Sports activity with two tabs and three sport columns.
 - [x] Sport icons on the column headers.
-- [x] Open it from Home (the status bar's Sports tile; the pill never takes focus).
+- [x] Open it from Home (the quick panel's Sports tile; the pill never takes focus).
 - [x] Basic match detail panel.
 - Full cricket scorecards: not wanted (2026-12-26).
 - [ ] IPL points table during the season, if wanted.
@@ -216,8 +216,13 @@ Smaller items, roughly in priority order.
 
 - [ ] **Open shelf items.** Selecting a slide should open it in its app: Spotify URIs, and Netflix, Prime or JioHotstar title deep links where TMDB has an ID.
 - [ ] **Refresh the Spotify shelf automatically.** `Taste.MUSIC` is a fixed list today. Add a small script that regenerates it from the Spotify Web API (top items, short and medium term) before `install.sh`.
-- [ ] **On-TV settings.** Set name, city and hidden apps from a settings panel instead of `am start` extras.
+- [x] **On-TV settings (2026-12-26).** Up from the dock opens a quick panel: Sports, sleep timer, inputs, Wi-Fi, the score chip and half-step volume switches, and Home settings (name, city, hidden apps).
+- [x] **App options (2026-12-26).** Hold OK on an app to move, hide or close it, or see its details.
+- [x] **Dock of five (2026-12-26).** YouTube, Netflix, Prime Video, JioHotstar, FanCode; then SonyLIV, Apple TV, Xstream, Spotify (`Apps.FIRST`). Applied once over an order saved earlier; after that, moving apps wins. A vertical wheel, dial, cover flow and opening strips were mocked up and not chosen.
+- [x] **Sleep timer (2026-12-26).** Pauses what plays and turns the screen off, with a warning a minute before.
+- [ ] Check on the stick: the sleep timer putting it to sleep, and (from the 2027 season) the F1 running order in the score chip.
 - [ ] **Test the Amazon Music button.** The remote's Amazon Music button should open Spotify through Guard, but nobody has pressed it on a real remote yet. Since 2026-10-24 Guard skips the switch when the store page followed a select press, because opening any app's store page (for example Airtel Xstream's) also goes through AppLaunchActivity and opened Spotify by mistake. Also check that opening a store page no longer does that.
+- [x] **Watched and loved titles (2026-12-26).** Watched films stay off the shelves; loved ones bring "Because you loved" picks (`Taste.LOVED_MOVIE`).
 - [ ] **More taste.** Extend `Taste.java` as more shows come up. Maybe let the watch history from section 1 feed it.
 
 ### Project

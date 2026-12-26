@@ -3,7 +3,6 @@ package com.siddh.home;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -16,6 +15,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,7 +31,6 @@ import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -49,7 +49,7 @@ import java.util.concurrent.Executors;
 
 /**
  * The home screen: a full-screen shelf for the focused app, a greeting, the clock, and a dock of
- * app tiles with the rest of the apps in rows below it.
+ * app tiles. Down opens all apps, Up a quick panel, and holding OK an app's options ({@link Panel}).
  *
  * Focus is tracked here rather than through Android's focus system, so every move is one index
  * change and one animation, which keeps the remote responsive on a slow Fire TV Stick.
@@ -59,7 +59,7 @@ public final class Home extends Activity {
     static volatile int lastTint = 0xFF0E0F13;
 
     private static final String NAME = "Siddharth";
-    private static final int COLS = 6;
+    static final int COLS = 5;
     private static final long SHELF_DELAY_MS = 140;
     private static final long PACKAGES_SETTLE_MS = 700;
     private static final long LINE_EVERY_MS = 6000;
@@ -69,6 +69,13 @@ public final class Home extends Activity {
     /** macOS-style dock magnification by distance from the focused tile. */
     private static final float[] MAGNIFY = {1.5f, 1.2f, 1.06f};
     private static final long MAGNIFY_MS = 260;
+    /** The title block and the greeting end here, above the dock, in design pixels. */
+    private static final int TITLE_BOTTOM = 616;
+    /** All apps: tiles this much larger than in the dock, from this corner, this many rows before it scrolls. */
+    private static final float ALL_SCALE = 1.156f;
+    private static final int ALL_LEFT = 100, ALL_TOP = 190, ALL_ROWS = 3;
+    /** The sleep timer's choices, in minutes. */
+    private static final int[] SLEEP = {0, 15, 30, 45, 60, 90};
     /** Status-bar tile size, in design pixels. */
     private static final int TILE = 64;
 
@@ -83,18 +90,15 @@ public final class Home extends Activity {
     private MediaPlayer player;
     private File playing;
     private Grid grid;
-    private LinearLayout titles, hello, top;
-    private TextView overline, title, detail, helloLine, helloHead, weatherPill;
+    private Panel panel;
+    private LinearLayout titles, hello, top, dots;
+    private TextView overline, title, detail, helloLine, helloHead, weatherPill, allTitle, hint;
     private ImageView logo;
-    private final List<ImageView> pills = new ArrayList<>();
-    private final List<String> pillNames = new ArrayList<>();
-    private TextView pillLabel;
-    private final List<Runnable> pillActions = new ArrayList<>();
 
     private List<Apps.App> apps = new ArrayList<>();
     private int focus;
-    private boolean inTop;
-    private int topFocus;
+    /** An app is being moved: left and right carry it along. */
+    private boolean moving;
     private boolean greeting;
     private boolean selectHeld, selectLong;
     private float dockPad, glassLeft, glassRight;
@@ -178,6 +182,8 @@ public final class Home extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        panel.close(false);
+        stopMoving();
         Watcher.onChange = null;
         gallery.stop();
         stopVideo();
@@ -205,13 +211,16 @@ public final class Home extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         rememberConfig(intent);
-        if (inTop) leaveTop();
+        closePanel();
+        stopMoving();
         if (row() > 0) move(focus % COLS, 0, -1);
     }
 
     @Override
     public void onBackPressed() {
-        if (inTop) leaveTop();
+        if (panel.isOpen()) {
+            if (!panel.back()) closePanel();
+        } else if (moving) stopMoving();
         else if (row() > 0) move(focus % COLS, 0, -1);
         // On the dock BACK does nothing: this is home.
     }
@@ -262,11 +271,11 @@ public final class Home extends Activity {
         return Math.round(v * s);
     }
 
-    private TextView text(float size, boolean bold) {
+    private TextView text(float size, int weight) {
         TextView t = new TextView(this);
         t.setTextColor(0xFFFFFFFF);
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
-        t.setTypeface(Fonts.outfit(this, bold ? 700 : 400));
+        t.setTypeface(Fonts.outfit(this, weight));
         t.setShadowLayer(px(12), 0, px(2), 0x80000000);
         t.setIncludeFontPadding(false);
         return t;
@@ -300,23 +309,24 @@ public final class Home extends Activity {
         gallery = new Gallery(this);
         gallery.setListener(this::onSlide);
         // A soft shade where the title logo sits, so a red logo on dark art (Inception) still reads.
-        gallery.setSpot(px(96) + W * 0.17f, H * 0.32f, W * 0.36f, 0.65f);
+        gallery.setSpot(px(100) + W * 0.17f, H * 0.45f, W * 0.36f, 0.65f);
         root.addView(gallery, new FrameLayout.LayoutParams(-1, -1));
 
-        // Title block, top-left: overline ("NETFLIX · CONTINUE WATCHING"), title, detail.
+        // Title block: why it is here ("On your watchlist"), the title or its logo, a line of facts,
+        // and which slide this is. It grows upwards from just above the dock.
         titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        overline = text(26, false);
-        overline.setLetterSpacing(0.12f);
-        overline.setAlpha(0.8f);
-        title = text(88, true);
+        overline = text(28, 600);
+        overline.setTextColor(0xFFF0D9BF);
+        title = text(104, 700);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setLetterSpacing(-0.02f);
         title.setLineSpacing(0, 0.95f);
-        detail = text(30, false);
-        detail.setAlpha(0.85f);
+        detail = text(30, 500);
+        detail.setTextColor(0xFFE6E8EC);
         detail.setMaxLines(3);
-        detail.setLineSpacing(px(10), 1f);
+        detail.setLineSpacing(px(8), 1f);
         detail.setEllipsize(TextUtils.TruncateAt.END);
         logo = new ImageView(this);
         logo.setAdjustViewBounds(true);
@@ -324,49 +334,69 @@ public final class Home extends Activity {
         logo.setMaxWidth(Math.round(W * 0.34f));
         logo.setMaxHeight(Math.round(H * 0.2f));
         logo.setVisibility(View.GONE);
+        dots = new LinearLayout(this);
         titles.addView(overline);
-        titles.addView(logo, margins(-2, -2, 0, px(18), 0, 0));
-        titles.addView(title, margins(-2, -2, 0, px(14), 0, 0));
-        titles.addView(detail, margins(-2, -2, 0, px(14), 0, 0));
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(Math.round(W * 0.46f), -2);
-        tl.leftMargin = px(96);
-        tl.topMargin = Math.round(H * 0.22f);
+        titles.addView(logo, margins(-2, -2, 0, px(20), 0, 0));
+        titles.addView(title, margins(-2, -2, 0, px(16), 0, 0));
+        titles.addView(detail, margins(-2, -2, 0, px(18), 0, 0));
+        titles.addView(dots, margins(-2, px(10), 0, px(26), 0, 0));
+        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(px(900), -2, Gravity.BOTTOM);
+        tl.leftMargin = px(100);
+        tl.bottomMargin = H - px(TITLE_BOTTOM);
         root.addView(titles, tl);
 
         // Greeting, same place; replaces the title block while it shows.
         hello = new LinearLayout(this);
         hello.setOrientation(LinearLayout.VERTICAL);
-        helloHead = text(96, true);
-        helloLine = text(44, false);
+        helloHead = text(96, 700);
+        helloHead.setLetterSpacing(-0.02f);
+        helloLine = text(42, 400);
         helloLine.setAlpha(0.9f);
         hello.addView(helloHead);
         hello.addView(helloLine, margins(-2, -2, 0, px(22), 0, 0));
-        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(Math.round(W * 0.6f), -2);
-        hl.leftMargin = px(96);
-        hl.topMargin = Math.round(H * 0.22f);
+        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(Math.round(W * 0.6f), -2, Gravity.BOTTOM);
+        hl.leftMargin = px(100);
+        hl.bottomMargin = H - px(TITLE_BOTTOM);
         hello.setAlpha(0f);
         root.addView(hello, hl);
+
+        allTitle = text(60, 600);
+        allTitle.setText("All apps");
+        allTitle.setAlpha(0f);
+        FrameLayout.LayoutParams al = new FrameLayout.LayoutParams(-2, -2);
+        al.leftMargin = px(ALL_LEFT);
+        al.topMargin = px(60);
+        root.addView(allTitle, al);
 
         root.addView(buildTop(), topParams());
 
         // Dock: a semi-transparent panel behind row 0. Solid, not blurred: cheap on the Stick's GPU.
         int gap = px(32);
-        int tileW = px(232);
+        int tileW = px(272);
         int tileH = tileW * 9 / 16;
         int rowW = tileW * COLS + gap * (COLS - 1);
         int gridLeft = (W - rowW) / 2;
-        int gridTop = Math.round(H * 0.745f);
+        int gridTop = Math.round(H * 0.735f);
         int pad = px(22);
         dockPad = pad;
         // The dock is liquid glass drawn by the gallery itself, so it frosts the moving picture.
         gallery.setGlass(new RectF(gridLeft - pad, gridTop - pad, gridLeft + rowW + pad, gridTop + tileH + pad), px(40));
 
-        TextView label = text(30, false);
-        label.setVisibility(View.GONE);
-        label.setTranslationZ(px(100));   // above the focused tile, whose elevation lifts it
-        label.setGravity(Gravity.CENTER);
-        grid = new Grid(this, COLS, tileW, tileH, gap, px(96), gridLeft, gridTop, label);
+        grid = new Grid(this, COLS, tileW, tileH, gap, px(84), gridLeft, gridTop);
         root.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+
+        hint = text(27, 500);
+        hint.setTextColor(0xFFC9CED6);
+        hint.setAlpha(0f);
+        hint.setPadding(px(24), px(12), px(24), px(12));
+        hint.setBackground(tile());
+        FrameLayout.LayoutParams il = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM);
+        il.leftMargin = px(ALL_LEFT);
+        il.bottomMargin = px(40);
+        root.addView(hint, il);
+
+        panel = new Panel(this, s);
+        root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         return root;
     }
 
@@ -379,34 +409,19 @@ public final class Home extends Activity {
     private FrameLayout.LayoutParams topParams() {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         lp.topMargin = px(56);
-        lp.rightMargin = px(72);
+        lp.rightMargin = px(80);
         return lp;
     }
 
-    /**
-     * Top-right, floating tiles (the owner's status-bar-options.html, option D): weather, clock
-     * and avatar each sit on their own dark rounded square. Moving up pops the quick buttons in
-     * to their left as square icon tiles, one after another; the focused one grows a little and
-     * turns white, and its name shows underneath.
-     */
+    /** Top-right: weather, clock and avatar, each on its own dark rounded tile. */
     private View buildTop() {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.END);
-        column.setClipChildren(false);
         top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setClipChildren(false);
-        // On top of Home in its own task: launch()'s RESET_TASK_IF_NEEDED would clear it straight away.
-        pill(R.drawable.sport_trophy, "Sports", () -> startActivity(new Intent(this, Scoreboard.class)));
-        if (!inputs().isEmpty()) pill(R.drawable.top_inputs, "Inputs", this::openInputs);
-        pill(R.drawable.top_wifi, "Wi-Fi", () -> launch(new Intent(Settings.ACTION_WIFI_SETTINGS)));
-        pill(R.drawable.top_settings, "Settings", this::openSettings);
 
         weatherPill = new TextView(this);
         weatherPill.setTextColor(0xFFF4F5F7);
         weatherPill.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(28));
-        weatherPill.setTypeface(Fonts.file(this, "BarlowCondensed-SemiBold"));
+        weatherPill.setTypeface(Fonts.outfit(this, 600));
         weatherPill.setIncludeFontPadding(false);
         weatherPill.setGravity(Gravity.CENTER_VERTICAL);
         weatherPill.setCompoundDrawablePadding(px(8));
@@ -422,32 +437,34 @@ public final class Home extends Activity {
         time.setFormat12Hour("h:mm");
         time.setFormat24Hour("H:mm");
         time.setTextColor(0xFFF4F5F7);
-        time.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(36));
-        time.setTypeface(Fonts.file(this, "BarlowCondensed-Bold"));
+        time.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(32));
+        time.setTypeface(Fonts.outfit(this, 600));
         time.setIncludeFontPadding(false);
         clock.addView(time);
         TextClock half = new TextClock(this);
         half.setFormat12Hour("a");
         half.setFormat24Hour("");
         half.setTextColor(0xFFC9CED6);
-        half.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(18));
-        half.setTypeface(Fonts.file(this, "BarlowCondensed-SemiBold"));
+        half.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(20));
+        half.setTransformationMethod(new android.text.method.SingleLineTransformationMethod() {
+            @Override
+            public CharSequence getTransformation(CharSequence source, View v) {
+                return super.getTransformation(source, v).toString().toLowerCase(java.util.Locale.US);
+            }
+        });
+        half.setTypeface(Fonts.outfit(this, 600));
         half.setIncludeFontPadding(false);
-        clock.addView(half, margins(-2, -2, px(4), px(8), 0, 0));
+        clock.addView(half, margins(-2, -2, px(6), px(7), 0, 0));
         top.addView(clock, margins(-2, px(TILE), 0, 0, px(10), 0));
 
         top.addView(avatar(px(TILE)), new LinearLayout.LayoutParams(px(TILE), px(TILE)));
-        column.addView(top, new LinearLayout.LayoutParams(-2, -2));
-        pillLabel = text(24, false);
-        pillLabel.setAlpha(0f);
-        column.addView(pillLabel, margins(-2, -2, 0, px(14), px(4), 0));
-        return column;
+        return top;
     }
 
     /** A floating tile's face: near-black at 78%, a hairline edge. */
     private GradientDrawable tile() {
         GradientDrawable d = new GradientDrawable();
-        d.setCornerRadius(px(16));
+        d.setCornerRadius(px(18));
         d.setColor(0xC70A0B0D);
         d.setStroke(Math.max(1, px(1)), 0x1AFFFFFF);
         return d;
@@ -469,7 +486,7 @@ public final class Home extends Activity {
                 m.setScale(size / (float) b.getWidth(), size / (float) b.getHeight());
                 shader.setLocalMatrix(m);
                 p.setShader(shader);
-                float r = px(16);
+                float r = px(18);
                 c.drawRoundRect(0, 0, size, size, r, r, p);
                 // A hairline edge, like the other tiles.
                 p.setShader(null);
@@ -488,26 +505,15 @@ public final class Home extends Activity {
             v.setImageBitmap(face);
             return v;
         }
-        TextView initial = text(28, true);
+        TextView initial = text(28, 700);
         initial.setShadowLayer(0, 0, 0, 0);
         initial.setGravity(Gravity.CENTER);
         initial.setText(name().substring(0, 1).toUpperCase());
         GradientDrawable dot = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {0xFFFF8A65, 0xFFD81B60});
-        dot.setCornerRadius(px(16));
+        dot.setCornerRadius(px(18));
         initial.setBackground(dot);
         return initial;
-    }
-
-    private void pill(int icon, String name, Runnable action) {
-        ImageView v = new ImageView(this);
-        v.setImageResource(icon);
-        v.setPadding(px(19), px(19), px(19), px(19));
-        v.setVisibility(View.GONE);
-        top.addView(v, pills.size(), margins(px(TILE), px(TILE), 0, 0, px(10), 0));
-        pills.add(v);
-        pillNames.add(name);
-        pillActions.add(action);
     }
 
     // ---- apps ----
@@ -529,6 +535,7 @@ public final class Home extends Activity {
 
     private void show(List<Apps.App> next) {
         String keep = current();
+        stopMoving();
         java.util.Map<String, Apps.App> old = new java.util.HashMap<>();
         for (Apps.App a : apps) old.put(a.pkg, a);
         for (Apps.App a : next) a.artFrom(old.get(a.pkg));
@@ -583,13 +590,14 @@ public final class Home extends Activity {
     public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (panel.isEditing() && code != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);
         if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
             // Like Apple TV: OK acts on release, so holding it can open the menu instead.
             if (down) {
                 if (e.getRepeatCount() == 0) {
                     selectHeld = true;
                     selectLong = false;
-                } else if (e.getRepeatCount() == 1 && selectHeld && !inTop) {
+                } else if (e.getRepeatCount() == 1 && selectHeld && !panel.isOpen() && !moving) {
                     selectLong = true;
                     menu();
                 }
@@ -602,7 +610,8 @@ public final class Home extends Activity {
         }
         if (!isNav(code)) {
             if (down && code == KeyEvent.KEYCODE_MENU) {
-                if (!inTop) menu();
+                if (panel.isOpen()) closePanel();
+                else if (!moving) menu();
                 return true;
             }
             return super.dispatchKeyEvent(e);
@@ -612,7 +621,8 @@ public final class Home extends Activity {
     }
 
     private void key(int code) {
-        if (inTop) topKey(code);
+        if (panel.isOpen()) panel.key(code);
+        else if (moving) moveKey(code);
         else gridKey(code);
     }
 
@@ -624,7 +634,7 @@ public final class Home extends Activity {
 
     private void gridKey(int code) {
         if (apps.isEmpty()) {
-            if (code == KeyEvent.KEYCODE_DPAD_UP) enterTop();
+            if (code == KeyEvent.KEYCODE_DPAD_UP) quick();
             return;
         }
         int col = focus % COLS, r = row();
@@ -638,7 +648,7 @@ public final class Home extends Activity {
                 break;
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (r > 0) move(col, r - 1, -1);
-                else enterTop();
+                else quick();
                 break;
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (r + 1 < rows) move(col, r + 1, 1);
@@ -658,38 +668,71 @@ public final class Home extends Activity {
         grid.tile(focus).setFocus(true, dy == 0 ? dx : 0, dy);
         if (row() != oldRow) placeGrid(true);
         if (row() == 0 || oldRow == 0) magnify(true);
-        grid.labelUnder(row() > 0 ? focus : -1);
+        grid.names(grid.names(), focus);
         updateGreeting();
         ui.removeCallbacks(updateShelf);
         ui.postDelayed(updateShelf, SHELF_DELAY_MS);
     }
 
-    /** Row 0 sits in the dock over the shelf; any later row slides up into a full grid. */
+    /**
+     * Row 0 sits in the dock over the shelf. From any later row the whole list opens as "All apps":
+     * every tile a little larger with its name, over the picture's blur. Longer lists scroll.
+     */
     private void placeGrid(boolean animate) {
-        int r = row();
-        float ty = r == 0 ? 0 : H * 0.42f - grid.rowTop(r);
+        int r = row(), rows = (apps.size() + COLS - 1) / COLS;
         boolean full = r > 0;
+        int first = full ? Math.max(0, Math.min(r - 1, rows - ALL_ROWS)) : 0;
+        float k = full ? ALL_SCALE : 1f;
+        float tx = full ? px(ALL_LEFT) - grid.left * k : 0;
+        float ty = full ? px(ALL_TOP) - grid.rowTop(first) * k : 0;
+        float names = full ? 1f : 0f, head = full && first == 0 ? 1f : 0f;
+        // The rows scrolled past fade behind the title's place instead of running over the clock.
+        for (int i = 0; i < apps.size(); i++) grid.tile(i).setAlpha(full && i / COLS < first ? 0f : 1f);
+        grid.scrolled(full ? first : 0);
+        grid.animate().cancel();
         if (animate) {
-            grid.animate().translationY(ty).setDuration(300).setInterpolator(new DecelerateInterpolator()).start();
+            float from = grid.names();
+            grid.animate().translationX(tx).translationY(ty).scaleX(k).scaleY(k).setDuration(300)
+                    .setInterpolator(new DecelerateInterpolator(1.4f))
+                    .setUpdateListener(a -> grid.names(from + (names - from) * a.getAnimatedFraction(), focus)).start();
             titles.animate().alpha(full ? 0f : 1f).setDuration(200).start();
+            allTitle.animate().alpha(head).setDuration(200).start();
         } else {
+            grid.setTranslationX(tx);
             grid.setTranslationY(ty);
+            grid.setScaleX(k);
+            grid.setScaleY(k);
+            grid.names(names, focus);
             titles.setAlpha(full ? 0f : 1f);
+            allTitle.setAlpha(head);
         }
         gallery.setGridMode(full);
         gallery.setGlassShown(!full);
+        showHint();
         updateGreeting();
+    }
+
+    /** The line at the bottom: how to move an app, or in All apps how to get at its options. */
+    private void showHint() {
+        // With more rows below, the next one's tiles are where the line would be.
+        int rows = (apps.size() + COLS - 1) / COLS, first = Math.max(0, Math.min(row() - 1, rows - ALL_ROWS));
+        boolean on = moving || row() > 0 && first + ALL_ROWS >= rows;
+        if (on) {
+            hint.setText(moving ? "Moving " + apps.get(focus).label + ". Arrows to move, OK when done"
+                    : "Hold OK on an app to move or hide it");
+        }
+        hint.animate().alpha(on ? 1f : 0f).setDuration(200).start();
     }
 
     /**
      * macOS dock magnification: the focused tile grows to 1.5x, its neighbours a little, and
      * every tile slides so none overlap; the glass widens with them. One animator moves all of it
-     * along the same curve. Off (all 1x) while focus is in the top bar or the rows below.
+     * along the same curve. Off (all 1x) while focus is in the rows below.
      */
     private void magnify(boolean animate) {
         int n = dockScale.length;
         if (n == 0) return;
-        boolean on = !inTop && row() == 0;
+        boolean on = row() == 0;
         float[] scale = new float[n], shift = new float[n];
         float total = 0;
         for (int i = 0; i < n; i++) {
@@ -752,74 +795,78 @@ public final class Home extends Activity {
         gallery.setGlassSpan(left, right);
     }
 
-    private void enterTop() {
-        inTop = true;
-        topFocus = pills.size() - 1;
-        if (!apps.isEmpty()) grid.tile(focus).setFocus(false, 0, 0);
-        pillLabel.animate().alpha(0.9f).setDuration(200).start();
-        for (int i = 0; i < pills.size(); i++) {
-            ImageView p = pills.get(i);
-            p.animate().cancel();
-            p.setVisibility(View.VISIBLE);
-            p.setAlpha(0f);
-            p.setScaleX(0.6f);
-            p.setScaleY(0.6f);
-        }
-        paintPills();
-        magnify(true);
+    // ---- moving an app ----
+
+    private void startMoving() {
+        closePanel();
+        moving = true;
+        showHint();
     }
 
-    private void leaveTop() {
-        inTop = false;
-        pillLabel.animate().alpha(0f).setDuration(200).start();
-        topFocus = -1;
-        for (ImageView p : pills) {
-            p.animate().cancel();
-            p.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setStartDelay(0).setDuration(150)
-                    .withEndAction(() -> p.setVisibility(View.GONE)).start();
-        }
-        if (!apps.isEmpty()) grid.tile(focus).setFocus(true, 0, 1);
-        magnify(true);
+    private void stopMoving() {
+        if (!moving) return;
+        moving = false;
+        Apps.saveOrder(this, apps);
+        showHint();
     }
 
-    private void topKey(int code) {
+    private void moveKey(int code) {
+        int col = focus % COLS, to = focus;
         switch (code) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (topFocus > 0) topFocus--;
+                if (col > 0) to--;
                 break;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (topFocus < pills.size() - 1) topFocus++;
+                if (col < COLS - 1) to++;
+                break;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                to -= COLS;
                 break;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                leaveTop();
-                return;
-            case KeyEvent.KEYCODE_DPAD_UP:
-                return;
+                if (row() < (apps.size() - 1) / COLS) to = Math.min(to + COLS, apps.size() - 1);
+                break;
             default:
-                pillActions.get(topFocus).run();
+                stopMoving();
                 return;
         }
-        paintPills();
+        if (to < 0 || to >= apps.size() || to == focus) return;
+        if (to / COLS == row()) carry(to);
+        else {
+            // To another row: everything in between shifts along, so lay the tiles out afresh.
+            List<Apps.App> order = new ArrayList<>(apps);
+            order.add(to, order.remove(focus));
+            Apps.saveOrder(this, order);
+            show(order);
+            moving = true;
+            showHint();
+        }
     }
 
-    /** Paints the quick tiles while in the top bar; they pop in one after another from the left. */
-    private void paintPills() {
-        for (int i = 0; i < pills.size(); i++) {
-            ImageView p = pills.get(i);
-            boolean on = i == topFocus;
-            GradientDrawable face = tile();
-            if (on) {
-                face.setColor(0xFFF4F5F7);
-                face.setStroke(0, 0);
-            }
-            p.setBackground(face);
-            p.setColorFilter(on ? 0xFF0A0B0D : 0xFFF4F5F7);
-            float to = on ? 1.1f : 1f;
-            boolean popping = p.getAlpha() < 1f;
-            p.animate().alpha(1f).scaleX(to).scaleY(to).setStartDelay(popping ? 50L * i : 0)
-                    .setDuration(popping ? 250 : 150).setInterpolator(new DecelerateInterpolator()).start();
+    /** Trades places with the neighbour at {@code to}; both slide there from where they are now. */
+    private void carry(int to) {
+        int from = focus;
+        java.util.Collections.swap(apps, from, to);
+        grid.swap(from, to);
+        focus = to;
+        float step = (from - to) * (grid.tileW + grid.gap);
+        if (row() == 0) {
+            float a = dockScale[from], b = dockShift[from];
+            dockScale[from] = dockScale[to];
+            dockShift[from] = dockShift[to] - step;
+            dockScale[to] = a;
+            dockShift[to] = b + step;
+            applyDock(dockScale, dockShift, glassLeft, glassRight);
+            magnify(true);
+        } else {
+            slideIn(grid.tile(to), step);
+            slideIn(grid.tile(from), -step);
         }
-        if (topFocus >= 0) pillLabel.setText(pillNames.get(topFocus));
+        grid.names(grid.names(), focus);
+    }
+
+    private static void slideIn(Tile t, float from) {
+        t.setTranslationX(from);
+        t.animate().translationX(0).setInterpolator(new DecelerateInterpolator(1.6f)).setDuration(200).start();
     }
 
     // ---- shelf and titles ----
@@ -827,6 +874,8 @@ public final class Home extends Activity {
     /** Starts the focused app's slideshow: what it last played, trending titles, photos. */
     private void updateShelf() {
         if (apps.isEmpty()) return;
+        // All apps keeps the picture it opened over: a new one per move would be work nobody sees.
+        if (row() > 0 && shelfKey != null) return;
         Apps.App a = apps.get(focus);
         if (a.pkg.equals(shelfKey)) return;
         shelfKey = a.pkg;
@@ -888,7 +937,6 @@ public final class Home extends Activity {
         releasePlayer();
     }
 
-    /** A slide started: show its logo or title, the overline above and the caption below. */
     /** Whether a logo's visible pixels are dark on average (relative luminance under 0.18). */
     private static boolean dark(Bitmap b) {
         Bitmap s = Bitmap.createScaledBitmap(b, 64, Math.max(1, 64 * b.getHeight() / b.getWidth()), true);
@@ -911,11 +959,12 @@ public final class Home extends Activity {
         return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
     }
 
+    /** A slide started: show its logo or title, the overline above and the caption below. */
     private void onSlide(Feed.Item item, Bitmap logoArt) {
         // Quiet by default: just the title (or its logo). Overline and caption only where they
         // carry information: Continue watching, F1 times, the artist under an album.
         boolean showOver = item != null && item.is(Feed.OVERLINE) && Feed.has(item.overline);
-        overline.setText(showOver ? item.overline.toUpperCase() : "");
+        overline.setText(showOver ? item.overline : "");
         overline.setVisibility(showOver ? View.VISIBLE : View.GONE);
         String name = item == null ? "" : item.title;
         logo.setImageBitmap(logoArt);
@@ -925,16 +974,37 @@ public final class Home extends Activity {
         logo.setColorFilter(logoArt != null && dark(logoArt)
                 ? new android.graphics.PorterDuffColorFilter(0xF2FFFFFF, android.graphics.PorterDuff.Mode.SRC_IN) : null);
         title.setText(name);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(name.length() > 20 ? 68 : 88));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(name.length() > 20 ? 76 : 104));
         title.setVisibility(logoArt == null && Feed.has(name) ? View.VISIBLE : View.GONE);
         String caption = item != null && item.is(Feed.CAPTION) ? item.caption : "";
         detail.setText(caption.replace(Feed.LINE, "\n"));
         detail.setVisibility(Feed.has(caption) ? View.VISIBLE : View.GONE);
+        showDots();
         if (!greeting && row() == 0) {
             titles.setAlpha(0f);
             titles.setTranslationY(px(12));
             titles.animate().alpha(1f).translationY(0).setDuration(320).start();
         }
+    }
+
+    /** One dot per slide, the current one longer. */
+    private void showDots() {
+        int n = gallery.count(), at = gallery.index();
+        dots.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
+        while (dots.getChildCount() > n) dots.removeViewAt(n);
+        while (dots.getChildCount() < n) {
+            View v = new View(this);
+            GradientDrawable d = new GradientDrawable();
+            d.setCornerRadius(px(5));
+            v.setBackground(d);
+            dots.addView(v, margins(px(10), px(10), 0, 0, px(10), 0));
+        }
+        for (int i = 0; i < n; i++) {
+            View v = dots.getChildAt(i);
+            v.getLayoutParams().width = px(i == at ? 34 : 10);
+            ((GradientDrawable) v.getBackground()).setColor(i == at ? 0xFFFFFFFF : 0x6BFFFFFF);
+        }
+        dots.requestLayout();
     }
 
     private void showWeather() {
@@ -1033,57 +1103,217 @@ public final class Home extends Activity {
         return out;
     }
 
-    private void openInputs() {
-        final List<TvInputInfo> list = inputs();
-        CharSequence[] names = new CharSequence[list.size()];
-        for (int i = 0; i < names.length; i++) {
-            CharSequence l = list.get(i).loadCustomLabel(this);
-            names[i] = TextUtils.isEmpty(l) ? list.get(i).loadLabel(this) : l;
+    // ---- the side panel ----
+
+    private void openPanel(int at) {
+        panel.show(at);
+        gallery.stop();     // still behind the panel, so it slides in smoothly
+    }
+
+    private void closePanel() {
+        if (!panel.isOpen()) return;
+        panel.close(true);
+        gallery.start();
+    }
+
+    /** Press Up from the dock: the things worth one press, then settings. */
+    private void quick() {
+        quick(0);
+    }
+
+    private void quick(int at) {
+        panel.begin(null);
+        panel.header(quickHeader());
+        panel.square(R.drawable.p_sports, "Sports", "Fixtures and scores", false, () -> {
+            closePanel();
+            // On top of Home in its own task: launch()'s RESET_TASK_IF_NEEDED would clear it straight away.
+            startActivity(new Intent(this, Scoreboard.class));
+        });
+        final Panel.Item[] it = new Panel.Item[3];
+        if (Guard.canSleep()) {
+            it[0] = panel.square(R.drawable.p_timer, "Sleep timer", sleepWords(), false, () -> {
+                int left = Guard.sleepLeft(), i = 0;
+                while (i < SLEEP.length && SLEEP[i] <= left) i++;
+                if (left == 0) i = 1;
+                Guard.sleepIn(i < SLEEP.length ? SLEEP[i] : 0);
+                it[0].value(sleepWords());
+            });
         }
-        dialog().setTitle("Inputs").setItems(names, (d, i) -> launch(new Intent(Intent.ACTION_VIEW,
-                TvContract.buildChannelUriForPassthroughInput(list.get(i).getId())))).show();
+        // The stick has no inputs of its own; Wi-Fi then takes the whole line.
+        boolean inputs = !inputs().isEmpty();
+        if (inputs) panel.square(R.drawable.p_inputs, "Inputs", "HDMI and TV", false, () -> inputsPage());
+        panel.square(R.drawable.p_wifi, "Wi-Fi", online() ? "Connected" : "Not connected", inputs != Guard.canSleep(),
+                () -> launch(new Intent(Settings.ACTION_WIFI_SETTINGS)));
+        panel.space(8);
+        it[1] = panel.toggle(R.drawable.p_score, "Live score pill", !off("scores.off"), () -> it[1].on(flip("scores.off")));
+        it[2] = panel.toggle(R.drawable.p_volume, "Half-step volume", !off("volume.off"), () -> it[2].on(flip("volume.off")));
+        panel.rule();
+        final int settings = panel.count();
+        panel.row(R.drawable.p_home, "Home settings", "Name, city, apps", () -> settingsPage(settings, 0));
+        panel.row(R.drawable.p_sliders, "Fire TV settings", "", this::openSettings);
+        openPanel(at);
     }
 
-    private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+    private View quickHeader() {
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.BOTTOM);
+        h.setBaselineAligned(false);
+        TextClock time = new TextClock(this);
+        time.setFormat12Hour("h:mm");
+        time.setFormat24Hour("H:mm");
+        time.setTextColor(Panel.TEXT);
+        time.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(92));
+        time.setTypeface(Fonts.outfit(this, 700));
+        time.setLetterSpacing(-0.03f);
+        time.setIncludeFontPadding(false);
+        h.addView(time);
+        Feed.Weather w = Feed.weather(this);
+        String day = new java.text.SimpleDateFormat("EEEE d MMMM", java.util.Locale.ENGLISH).format(new java.util.Date());
+        TextView side = panel.text(w == null ? day : day + "\n" + w.city + ", " + Math.round(w.temp) + "°, "
+                + w.describe().toLowerCase(java.util.Locale.US), 25, 500, 0xFFD5D9E0);
+        side.setSingleLine(false);
+        side.setGravity(Gravity.END);
+        side.setLineSpacing(px(6), 1f);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+        p.bottomMargin = px(13);
+        h.addView(side, p);
+        return h;
     }
 
-    /** Menu or long-press OK on a tile. */
-    private void menu() {
-        if (apps.isEmpty()) return;
-        final Apps.App a = apps.get(focus);
-        List<String> hidden = Apps.hidden(this);
-        final String[] items = {"Move left", "Move right", "Move to front", "Hide from Home",
-                "App info", hidden.isEmpty() ? "No hidden apps" : "Show hidden apps (" + hidden.size() + ")",
-                "Open Amazon's home"};
-        dialog().setTitle(a.label).setItems(items, (d, i) -> {
-            switch (i) {
-                case 0: reorder(a, focus - 1); break;
-                case 1: reorder(a, focus + 1); break;
-                case 2: reorder(a, 0); break;
-                case 3:
-                    Apps.setHidden(this, a.pkg, true);
-                    reload();
-                    break;
-                case 4:
-                    launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg)));
-                    break;
-                case 5:
-                    for (String p : Apps.hidden(this)) Apps.setHidden(this, p, false);
-                    reload();
-                    break;
-                default:
-                    Guard.amazon(this);
+    private static String sleepWords() {
+        int left = Guard.sleepLeft();
+        return left == 0 ? "Off" : "In " + left + " min";
+    }
+
+    private boolean off(String key) {
+        return Apps.prefs(this).getBoolean(key, false);
+    }
+
+    /** Flips an "off" setting; returns whether the thing is now on. Scores and Volume read these live. */
+    private boolean flip(String key) {
+        boolean off = !off(key);
+        Apps.prefs(this).edit().putBoolean(key, off).apply();
+        return !off;
+    }
+
+    private boolean online() {
+        ConnectivityManager net = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        NetworkCapabilities on = net.getNetworkCapabilities(net.getActiveNetwork());
+        return on != null && on.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    private void inputsPage() {
+        panel.begin(this::quick);
+        panel.title("Inputs");
+        for (TvInputInfo in : inputs()) {
+            CharSequence custom = in.loadCustomLabel(this);
+            String name = String.valueOf(TextUtils.isEmpty(custom) ? in.loadLabel(this) : custom);
+            panel.row(R.drawable.p_inputs, name, "", () -> launch(new Intent(Intent.ACTION_VIEW,
+                    TvContract.buildChannelUriForPassthroughInput(in.getId()))));
+        }
+        panel.show(0);
+    }
+
+    /** Name, city and hidden apps. {@code from} is the row on the quick panel to return to. */
+    private void settingsPage(int from, int at) {
+        panel.begin(() -> quick(from));
+        panel.title("Home settings");
+        final Panel.Item[] it = new Panel.Item[2];
+        it[0] = panel.row(R.drawable.p_name, "Your name", name(), () -> panel.edit(it[0], name(), words -> {
+            Apps.prefs(this).edit().putString("name", words).apply();
+            it[0].value(words);
+        }));
+        it[1] = panel.row(R.drawable.p_city, "City", Feed.city(this), () -> panel.edit(it[1], Feed.city(this), words -> {
+            it[1].value("Looking...");
+            worker.execute(() -> {
+                boolean found = Feed.setCity(this, words);
+                ui.post(() -> {
+                    it[1].value(Feed.city(this));
+                    if (!found) say("Could not find " + words);
+                });
+                if (found) Feed.refresh(this, () -> ui.post(this::showWeather));
+            });
+        }));
+        panel.row(R.drawable.p_show, "Hidden apps", hiddenWords(), () -> hiddenPage(() -> settingsPage(from, 2)));
+        panel.show(at);
+    }
+
+    private String hiddenWords() {
+        int n = hidden().size();
+        return n == 0 ? "None" : String.valueOf(n);
+    }
+
+    /** Hidden apps still installed. */
+    private List<String> hidden() {
+        List<String> out = new ArrayList<>();
+        for (String p : Apps.hidden(this)) if (Apps.installed(this, p)) out.add(p);
+        return out;
+    }
+
+    private void hiddenPage(Runnable back) {
+        panel.begin(back);
+        panel.title("Hidden apps");
+        List<String> list = hidden();
+        panel.note(list.isEmpty() ? "Nothing is hidden." : "OK puts an app back on Home.");
+        for (String p : list) {
+            String name = p;
+            try {
+                name = getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(p, 0)).toString();
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
             }
-        }).show();
+            panel.row(R.drawable.p_show, name, "", () -> {
+                Apps.setHidden(this, p, false);
+                reload();
+                hiddenPage(back);
+            });
+        }
+        panel.show(0);
     }
 
-    private void reorder(Apps.App a, int to) {
-        if (to < 0 || to >= apps.size()) return;
-        List<Apps.App> order = new ArrayList<>(apps);
-        order.remove(a);
-        order.add(to, a);
-        Apps.saveOrder(this, order);
-        reload();
+    private void say(String words) {
+        Toast.makeText(this, words, Toast.LENGTH_SHORT).show();
+    }
+
+    /** Menu or long-press OK on a tile: that app's options. */
+    private void menu() {
+        if (!apps.isEmpty()) menu(0);
+    }
+
+    private void menu(int at) {
+        final Apps.App a = apps.get(focus);
+        final String name = a.label.toString();
+        panel.begin(null);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        if (a.art != null) {
+            ImageView art = new ImageView(this);
+            art.setImageBitmap(a.art);
+            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setCornerRadius(px(14));
+            art.setBackground(shape);
+            art.setClipToOutline(true);
+            head.addView(art, margins(px(176), px(99), 0, 0, px(26), 0));
+        }
+        head.addView(panel.text(name, 44, 600, Panel.TEXT));
+        panel.header(head);
+        panel.row(R.drawable.p_move, row() == 0 ? "Move on the dock" : "Move", "", this::startMoving);
+        panel.row(R.drawable.p_hide, "Hide from Home", "", () -> {
+            closePanel();
+            Apps.setHidden(this, a.pkg, true);
+            reload();
+            say(name + " is hidden");
+        });
+        panel.row(R.drawable.p_close, "Close app", "", () -> {
+            closePanel();
+            ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).killBackgroundProcesses(a.pkg);
+            say(name + " closed");
+        });
+        panel.row(R.drawable.p_info, "App info", "", () ->
+                launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg))));
+        panel.rule();
+        panel.row(R.drawable.p_show, "Hidden apps", hiddenWords(), () -> hiddenPage(() -> menu(4)));
+        panel.row(R.drawable.p_home, "Open Amazon's home", "", () -> Guard.amazon(this));
+        openPanel(at);
     }
 }

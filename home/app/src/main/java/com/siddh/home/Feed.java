@@ -49,7 +49,9 @@ final class Feed {
     private static final int PER_APP = 5;
     private static final String TMDB = "https://api.themoviedb.org/3";
     private static final String TMDB_IMG = "https://image.tmdb.org/t/p/";
-    private static final String POOL = "_pool";
+    private static final String POOL = "_pool", SPORTS = "_sports";
+    /** Sports pictures fetched per sport. */
+    private static final int SPORTS_EACH = 3;
     private static final String FANCODE = "com.fancode.tv", SPOTIFY = "com.spotify.tv.android";
 
     /** Package, a key to match TMDB's provider name against. */
@@ -148,6 +150,13 @@ final class Feed {
     /** The photo pool, for the screensaver. */
     static List<Item> pool(Context c) {
         return read(dir(c, POOL));
+    }
+
+    /** Backgrounds for the Sports view, in a new order each time. */
+    static List<Item> sports(Context c) {
+        List<Item> out = read(dir(c, SPORTS));
+        Collections.shuffle(out);
+        return out;
     }
 
     private static List<Item> read(File d) {
@@ -370,6 +379,34 @@ final class Feed {
         return true;
     }
 
+    /**
+     * Fetches a new handful of the owner's sports pictures ({@link Taste#PHOTOS_SPORT}) once a week.
+     * Only the Sports view asks, so a stick that never opens it downloads nothing.
+     */
+    static void refreshSports(Context context, Runnable done) {
+        final Context c = context.getApplicationContext();
+        SharedPreferences p = Apps.prefs(c);
+        if (System.currentTimeMillis() - p.getLong("sports.at", 0) < 7 * 86400_000L) return;
+        net.execute(() -> {
+            File tmp = fresh(dir(c, SPORTS + ".new"));
+            int n = 0;
+            try {
+                for (String[] kind : Taste.PHOTOS_SPORT) {
+                    for (String u : commonsFiles(kind, SPORTS_EACH)) {
+                        if (!Net.download(u, new File(tmp, n + ".jpg"))) continue;
+                        write(tmp, n++, "", "", "", "");
+                    }
+                }
+            } catch (IOException | JSONException e) {
+                Log.w(TAG, "sports pictures: " + e.getMessage());
+            }
+            if (n < 3) return;      // keep the old ones; asked again next time
+            swap(tmp, dir(c, SPORTS));
+            p.edit().putLong("sports.at", System.currentTimeMillis()).apply();
+            done.run();
+        });
+    }
+
     /** 1920 px URLs of {@code count} random files from a list of Commons titles ("File:..."). */
     private static List<String> commonsFiles(String[] titles, int count) throws IOException, JSONException {
         List<String> pick = new ArrayList<>(java.util.Arrays.asList(titles));
@@ -468,6 +505,7 @@ final class Feed {
                     .getJSONArray("results");
             java.util.Map<String, Double> trend = trending(key);
             java.util.Map<Integer, List<String>> wanted = watchlist(key);
+            java.util.Map<Integer, List<JSONObject>> loved = loved(key);
             java.util.Set<String> taken = new java.util.HashSet<>();    // each title on one shelf only
             // Yesterday's picks rest today: counted as taken, so no shelf shows them.
             SharedPreferences p = Apps.prefs(c);
@@ -480,7 +518,7 @@ final class Feed {
             for (String[] s : SERVICES) {
                 if (!Apps.installed(c, s[0])) continue;
                 for (int id : providerIds(providers, s[1])) {
-                    if (fetchService(c, key, s[0], id, trend, wanted, taken, today)) break;
+                    if (fetchService(c, key, s[0], id, trend, wanted, loved, taken, today)) break;
                 }
             }
             java.util.Set<String> shown = new java.util.HashSet<>(taken);
@@ -513,7 +551,7 @@ final class Feed {
      * A shelf picked for the owner's taste ({@link Taste}), ranked so what's trending comes first.
      *
      * Candidates, all streaming on this service in India, each with a fit for the owner:
-     * watchlist titles 2; titles with one of the owner's keywords and good ratings 1; well-rated
+     * watchlist titles 2; recommendations from films the owner loved 1.3 to 1.6; titles with one of the owner's keywords and good ratings 1; well-rated
      * documentaries 0.7; recent well-rated Indian titles in liked genres 0.6; recent well-rated
      * titles in liked genres 0.5. Anything watched, already on another shelf, anime or horror is
      * out, and so is anything shown yesterday (it is in {@code taken}). Each is scored on fit, this
@@ -522,7 +560,7 @@ final class Feed {
      */
     private static boolean fetchService(Context c, String key, String pkg, int provider,
             java.util.Map<String, Double> trend, java.util.Map<Integer, List<String>> wanted,
-            java.util.Set<String> taken, String today) throws IOException, JSONException {
+            java.util.Map<Integer, List<JSONObject>> loved, java.util.Set<String> taken, String today) throws IOException, JSONException {
         String since = daysAgo(730);
         String base = "?watch_region=IN&with_watch_providers=" + provider
                 + "&with_watch_monetization_types=flatrate&sort_by=popularity.desc&language=en-US&page=1";
@@ -541,6 +579,8 @@ final class Feed {
             candidates(cand, key, kind, 0.5, q + "&with_genres=" + like + "&" + date + ".gte=" + since
                     + "&vote_average.gte=7&vote_count.gte=150", taken);
         }
+        List<JSONObject> like = loved.get(provider);
+        if (like != null) for (JSONObject m : like) if (!taken.contains("movie:" + m.getInt("id"))) cand.put("movie:" + m.getInt("id"), m);
         List<String> want = wanted.get(provider);
         if (want != null) {
             for (String k : want) {
@@ -548,7 +588,7 @@ final class Feed {
                 String[] kv = k.split(":");
                 JSONObject m = new JSONObject(tmdb(key, "/" + kv[0] + "/" + kv[1] + "?language=en-US"));
                 if (m.optString("backdrop_path").isEmpty()) continue;
-                cand.put(k, m.put("_kind", kv[0]).put("_fit", 2.0));
+                cand.put(k, m.put("_kind", kv[0]).put("_fit", 2.0).put("_why", "On your watchlist"));
             }
         }
 
@@ -571,9 +611,11 @@ final class Feed {
         for (JSONObject m : picks) {
             if (!Net.download(TMDB_IMG + "w1280" + m.getString("backdrop_path"), new File(tmp, n + ".jpg"))) continue;
             String kind = m.getString("_kind");
-            String logo = logoPath(key, kind, m.getInt("id"));
+            String[] about = about(key, kind, m.getInt("id"));
+            String logo = about[0], why = m.optString("_why");
             if (logo != null) Net.download(TMDB_IMG + "w500" + logo, new File(tmp, n + ".png"));
-            write(tmp, n, m.optString("tv".equals(kind) ? "name" : "title"), "", "", "");
+            write(tmp, n, m.optString("tv".equals(kind) ? "name" : "title"), why, about[1],
+                    (why.isEmpty() ? "" : OVERLINE) + (about[1].isEmpty() ? "" : "," + CAPTION));
             taken.add(kind + ":" + m.getInt("id"));
             n++;
         }
@@ -655,6 +697,47 @@ final class Feed {
         return out;
     }
 
+    /**
+     * What TMDB recommends to people who like the owner's loved films, by the Indian service each
+     * streams on. Watched ones and unwanted genres are out; a film recommended twice keeps the
+     * better reason, which is the first.
+     */
+    private static java.util.Map<Integer, List<JSONObject>> loved(String key) {
+        java.util.Map<Integer, List<JSONObject>> out = new java.util.HashMap<>();
+        java.util.Set<Integer> had = new java.util.HashSet<>();
+        for (Object[] film : Taste.LOVED_MOVIE) {
+            try {
+                JSONArray r = new JSONObject(tmdb(key, "/movie/" + film[0] + "/recommendations?language=en-US&page=1"))
+                        .getJSONArray("results");
+                int left = (Integer) film[2];
+                for (int i = 0; i < r.length() && left > 0; i++) {
+                    JSONObject m = r.getJSONObject(i);
+                    int id = m.getInt("id");
+                    if (m.isNull("backdrop_path") || m.optDouble("vote_average") < 6.5 || seen("movie", id)) continue;
+                    if (unwanted(m.optJSONArray("genre_ids")) || !had.add(id)) continue;
+                    left--;
+                    JSONObject in = new JSONObject(tmdb(key, "/movie/" + id + "/watch/providers"))
+                            .getJSONObject("results").optJSONObject("IN");
+                    JSONArray flat = in == null ? null : in.optJSONArray("flatrate");
+                    m.put("_kind", "movie").put("_fit", film[3]).put("_why", "Because you loved " + film[1]);
+                    for (int k = 0; flat != null && k < flat.length(); k++) {
+                        int p = flat.getJSONObject(k).getInt("provider_id");
+                        if (!out.containsKey(p)) out.put(p, new ArrayList<>());
+                        out.get(p).add(m);
+                    }
+                }
+            } catch (IOException | JSONException e) {
+                Log.w(TAG, "loved " + film[1] + ": " + e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    private static boolean unwanted(JSONArray genres) {
+        for (String g : Taste.NO_MOVIE.split("\\|")) if (has(genres, Integer.parseInt(g))) return true;
+        return has(genres, 16);
+    }
+
     private static boolean seen(String kind, int id) {
         for (int s : "tv".equals(kind) ? Taste.SEEN_TV : Taste.SEEN_MOVIE) if (s == id) return true;
         return false;
@@ -677,19 +760,42 @@ final class Feed {
         }
     }
 
-    /** The English, Hindi or language-neutral title logo, if TMDB has a PNG one. */
-    private static String logoPath(String key, String kind, int id) {
+    /**
+     * A title's logo path (English, Hindi or language-neutral PNG; null if TMDB has none) and its
+     * line of facts ("2024, science fiction, 2 h 46 min"), in one request.
+     */
+    private static String[] about(String key, String kind, int id) {
+        String logo = null, facts = "";
         try {
-            JSONArray logos = new JSONObject(tmdb(key, "/" + kind + "/" + id + "/images?include_image_language=en,hi,null"))
-                    .getJSONArray("logos");
-            for (int i = 0; i < logos.length(); i++) {
+            JSONObject m = new JSONObject(tmdb(key, "/" + kind + "/" + id
+                    + "?language=en-US&append_to_response=images&include_image_language=en,hi,null"));
+            JSONObject images = m.optJSONObject("images");
+            JSONArray logos = images == null ? null : images.optJSONArray("logos");
+            for (int i = 0; logos != null && i < logos.length() && logo == null; i++) {
                 String path = logos.getJSONObject(i).optString("file_path");
-                if (path.endsWith(".png")) return path;
+                if (path.endsWith(".png")) logo = path;
             }
+            JSONArray genres = m.optJSONArray("genres");
+            facts = facts(m.optString("first_air_date", m.optString("release_date")),
+                    genres == null || genres.length() == 0 ? "" : genres.getJSONObject(0).optString("name"),
+                    m.optInt("runtime"), m.optInt("number_of_seasons"));
         } catch (IOException | JSONException e) {
-            Log.w(TAG, "logo: " + e.getMessage());
+            Log.w(TAG, "about: " + e.getMessage());
         }
-        return null;
+        return new String[] {logo, facts};
+    }
+
+    /** "2024, science fiction, 2 h 46 min" or "2019, drama, 3 seasons", leaving out what is unknown. */
+    static String facts(String date, String genre, int minutes, int seasons) {
+        List<String> out = new ArrayList<>();
+        if (date.length() >= 4) out.add(date.substring(0, 4));
+        if (!genre.isEmpty()) out.add(genre.replace("Sci-Fi & Fantasy", "sci-fi and fantasy").replace(" & ", " and ").toLowerCase(Locale.US));
+        if (seasons > 0) out.add(seasons + (seasons == 1 ? " season" : " seasons"));
+        else if (minutes >= 60) out.add(minutes / 60 + " h" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " min"));
+        else if (minutes > 0) out.add(minutes + " min");
+        StringBuilder line = new StringBuilder();
+        for (String s : out) line.append(line.length() > 0 ? ", " : "").append(s);
+        return line.toString();
     }
 
     /** v3 keys go in the query string; v4 read tokens (long JWTs) as a bearer header. */

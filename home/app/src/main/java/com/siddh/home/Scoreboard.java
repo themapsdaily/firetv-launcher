@@ -20,9 +20,12 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextClock;
 import android.widget.TextView;
 
 import java.text.SimpleDateFormat;
@@ -40,8 +43,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The Sports view (ROADMAP section 7), after the owner's sports-screen.html design: near-black, one
- * accent per sport, Barlow Condensed for labels and numbers. Two tabs (Fixtures with live
+ * The Sports view (ROADMAP section 7), after the owner's sports-screen.html design: dark glass
+ * over a slow slideshow of sports pictures, no accent colours (red means live), and each sport's
+ * picture standing over its card, moving when its column is reached. Two tabs (Fixtures with live
  * matches first, Results) over three columns, one per sport. Reads only {@link Sports}'
  * cache, so it opens at once and works offline.
  *
@@ -56,13 +60,21 @@ public final class Scoreboard extends Activity {
     private static final int FIXTURES = 0;
     private static final String[] SPORTS = {Sports.CRICKET, Sports.F1, Sports.TENNIS};
     private static final String[] NAMES = {"Cricket", "Formula 1", "WTA Tennis"};
-    private static final int[] ICONS = {R.drawable.sport_cricket, R.drawable.ic_f1_flag, R.drawable.sport_tennis};
-    /** One accent per sport, and the same at about 16% over the panel. */
-    private static final int[] ACCENT = {0xFF4C9BFF, 0xFFFF4D3D, 0xFFC8F24A};
-    private static final int[] SOFT_ACCENT = {0xFF1B2638, 0xFF3A1C1C, 0xFF2C3320};
-    private static final int BG = 0xFF0A0B0D, PANEL = 0xFF121418, PANEL_LINE = 0xFF1E2126, CARD = 0xFF191C21,
-            CHIP = 0xFF262A31, TEXT = 0xFFF4F5F7, MUTED = 0xFFA8AFB9, DIM = 0xFF8E95A0, SOFT = 0xFFC9CED6,
-            WIN_CELL = 0xFF2E333B, TAB_BAR = 0xFF15171B, DASH = 0xFF2A2E35, LIVE = 0xFFFF453A, NO_RESULT = 0xFF6B7280;
+    private static final int[] ICONS = {R.drawable.sport_cricket, R.drawable.sport_f1, R.drawable.sport_tennis};
+    private static final int[] MEDALS = {R.drawable.medal_first, R.drawable.medal_second, R.drawable.medal_third};
+    /** What an empty column says: Fixtures, then Results, each a line and what it means. */
+    private static final String[][][] QUIET = {
+            {{"Covers are on", "Nothing scheduled right now"}, {"Drinks break", "No results in the last 7 days"}},
+            {{"Engines off", "No races scheduled"}, {"Engines off", "No race results yet"}},
+            {{"New balls, please", "Matches show once a draw is out"}, {"Quiet, please", "No results in the last 7 days"}}};
+    /** A sport's picture over its card, and how far it stands above the card's top edge. */
+    private static final int PIC = 112, PIC_UP = 28;
+    /** Panels and cards are glass over the picture: dark enough for the text, light enough to see through. */
+    private static final int BG = 0xFF0A0B0D, PANEL = 0xA60C0E12, PANEL_LINE = 0x24FFFFFF, CARD = 0x7A1C2027,
+            SHEET = 0xF214171C, CHIP = 0x33FFFFFF, TEXT = 0xFFF4F5F7, MUTED = 0xFFC0C6CF, DIM = 0xFFA6ADB8, SOFT = 0xFFD6DAE0,
+            WIN_CELL = 0x38FFFFFF, RACE = 0x1FFFFFFF, TAB_BAR = 0x990C0E12, LIVE = 0xFFFF453A, NO_RESULT = 0xFF6B7280;
+    /** Type sizes: captions, sentences, names, scores and times, the view's title. */
+    private static final int SMALL = 20, TEXTS = 24, NAME = 28, BIG = 36, HEAD = 52;
     /** The focus ring: 3 px of white, 3 px clear of the card. Every focusable card carries room for it. */
     private static final int RING = 6;
     /** Cricket fixtures shown as full cards; the rest are listed as one-line rows under LATER. */
@@ -99,9 +111,11 @@ public final class Scoreboard extends Activity {
     private float s;
     private int W, H, listW, listH;
     private FrameLayout root;
+    private Gallery pictures;
     private LinearLayout tabBar;
     private final List<TextView> tabs = new ArrayList<>();
     private final LinearLayout[] lists = new LinearLayout[SPORTS.length];
+    private final ImageView[] pics = new ImageView[SPORTS.length];
     private final TextView[] metas = new TextView[SPORTS.length];
     private final int[] first = new int[SPORTS.length];
     private final List<List<Entry>> entries = new ArrayList<>();
@@ -129,11 +143,15 @@ public final class Scoreboard extends Activity {
         // Guard normally keeps the cache fresh; fetch here too in case it is not running.
         if (Sports.stale(Sports.load(this), System.currentTimeMillis())) worker.execute(() -> Sports.daily(this));
         ui.postDelayed(redraw, REDRAW_MS);
+        pictures.start();
+        pictures.setItems(Feed.sports(this));
+        Feed.refreshSports(this, () -> ui.post(() -> pictures.setItems(Feed.sports(this))));
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        pictures.stop();
         Sports.onChange = null;
         ui.removeCallbacks(redraw);
     }
@@ -141,6 +159,7 @@ public final class Scoreboard extends Activity {
     @Override
     protected void onDestroy() {
         worker.shutdownNow();
+        pictures.release();
         super.onDestroy();
     }
 
@@ -155,24 +174,13 @@ public final class Scoreboard extends Activity {
         return Math.round(v * s);
     }
 
-    /** Labels, tags and numbers. {@code size} is the design's, for a condensed face; Outfit is wider, so it is set smaller. */
-    private TextView cond(String words, float size, String style, int colour, float tracking) {
+    /**
+     * All words and numbers here: Outfit in two weights (strong for names, numbers and labels) and
+     * the five sizes above, sentence case, no letter spacing, like the rest of Home.
+     */
+    private TextView text(CharSequence words, int size, boolean strong, int colour) {
         TextView t = new TextView(this);
-        t.setTypeface(Fonts.outfit(this, "Medium".equals(style) ? 500 : "SemiBold".equals(style) ? 600 : 700));
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size * 0.84f));
-        t.setTextColor(colour);
-        t.setLetterSpacing(tracking * 0.6f);
-        t.setIncludeFontPadding(false);
-        t.setSingleLine();
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setText(words);
-        return t;
-    }
-
-    /** Names and sentences. */
-    private TextView body(String words, float size, boolean semibold, int colour) {
-        TextView t = new TextView(this);
-        t.setTypeface(Fonts.outfit(this, semibold ? 600 : 500));
+        t.setTypeface(Fonts.outfit(this, strong ? 600 : 500));
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
         t.setTextColor(colour);
         t.setIncludeFontPadding(false);
@@ -201,14 +209,11 @@ public final class Scoreboard extends Activity {
         return l;
     }
 
-    /** A panel with the sport's colour along its top edge. */
-    private Drawable panel(int accent, float radius) {
-        GradientDrawable edge = round(accent, px(radius));
-        GradientDrawable face = round(PANEL, px(radius - 2));
+    /** A dark glass face with a hairline edge. */
+    private Drawable panel(float radius, int colour) {
+        GradientDrawable face = round(colour, px(radius));
         face.setStroke(Math.max(1, px(1)), PANEL_LINE);
-        LayerDrawable bg = new LayerDrawable(new Drawable[] {edge, face});
-        bg.setLayerInset(1, 0, px(6), 0, 0);
-        return bg;
+        return face;
     }
 
     private LinearLayout.LayoutParams lp(int w, int h, int l, int t, int r, int b) {
@@ -244,17 +249,32 @@ public final class Scoreboard extends Activity {
         return v;
     }
 
+    /** A picture in its own colours. */
+    private ImageView image(int drawable) {
+        ImageView v = new ImageView(this);
+        v.setImageResource(drawable);
+        return v;
+    }
+
     // ---- layout ----
 
     private View build() {
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
+        // Sports pictures, one after another, under an even black veil so the text always reads.
+        pictures = new Gallery(this);
+        pictures.setTiming(20_000, 1800, 1.03f, 0.05f, 1280);
+        pictures.setFrameMs(50);
+        pictures.setScrims(false);
+        root.addView(pictures, new FrameLayout.LayoutParams(-1, -1));
+        View veil = new View(this);
+        veil.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xB8000000, 0x94000000, 0xB8000000}));
+        root.addView(veil, new FrameLayout.LayoutParams(-1, -1));
         int side = px(80), top = px(56), header = px(72);
 
-        // Brand: three slanted stripes in the sports' colours, then SPORTS.
         LinearLayout brand = row();
-        brand.addView(new Stripes(), new LinearLayout.LayoutParams(px(54), px(38)));
-        brand.addView(cond("SPORTS", 54, "BoldItalic", TEXT, 0.02f), lp(-2, -2, px(18), 0, 0, 0));
+        brand.addView(image(R.drawable.sports_mark), new LinearLayout.LayoutParams(px(60), px(60)));
+        brand.addView(text("Sports", HEAD, true, TEXT), lp(-2, -2, px(18), 0, 0, 0));
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, header, Gravity.TOP | Gravity.START);
         bl.leftMargin = side;
         bl.topMargin = top;
@@ -263,7 +283,7 @@ public final class Scoreboard extends Activity {
         tabBar = row();
         tabBar.setPadding(px(6), px(6), px(6), px(6));
         for (String name : TABS) {
-            TextView t = cond(name.toUpperCase(EN), 24, "SemiBold", MUTED, 0.08f);
+            TextView t = text(name, TEXTS, true, MUTED);
             t.setGravity(Gravity.CENTER);
             t.setPadding(px(36), 0, px(36), 0);
             tabBar.addView(t, lp(-2, px(56), tabs.isEmpty() ? 0 : px(4), 0, 0, 0));
@@ -275,8 +295,26 @@ public final class Scoreboard extends Activity {
 
         LinearLayout date = column();
         date.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        date.addView(cond(new SimpleDateFormat("EEE d MMM", EN).format(new Date()), 34, "Bold", TEXT, 0), lp(-2, -2, 0, 0, 0, 0));
-        date.addView(body("All times " + zone(), 18, false, MUTED), lp(-2, -2, 0, px(4), 0, 0));
+        date.addView(text(new SimpleDateFormat("EEE d MMM", EN).format(new Date()), NAME, true, TEXT), lp(-2, -2, 0, 0, 0, 0));
+        TextClock time = new TextClock(this);
+        time.setFormat12Hour("hh:mm:ss a");
+        time.setFormat24Hour("HH:mm:ss");
+        time.setTypeface(Fonts.outfit(this, 500));
+        time.setFontFeatureSettings("tnum");    // so the line does not shuffle every second
+        time.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(TEXTS));
+        time.setTextColor(SOFT);
+        time.setIncludeFontPadding(false);
+        // "pm" in small letters, as on Home; the format itself only knows "PM".
+        time.setTransformationMethod(new android.text.method.TransformationMethod() {
+            @Override
+            public CharSequence getTransformation(CharSequence words, View v) {
+                return words == null ? "" : words.toString().toLowerCase(EN);
+            }
+
+            @Override
+            public void onFocusChanged(View v, CharSequence words, boolean on, int direction, android.graphics.Rect r) {}
+        });
+        date.addView(time, lp(-2, -2, 0, px(6), 0, 0));
         FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(-2, header, Gravity.TOP | Gravity.END);
         dl.rightMargin = side;
         dl.topMargin = top;
@@ -289,7 +327,7 @@ public final class Scoreboard extends Activity {
         listW = colW - 2 * px(20 - RING);
         for (int i = 0; i < SPORTS.length; i++) {
             FrameLayout panel = new FrameLayout(this);
-            panel.setBackground(panel(ACCENT[i], 20));
+            panel.setBackground(panel(20, PANEL));
             final float radius = px(20);
             panel.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
@@ -304,16 +342,25 @@ public final class Scoreboard extends Activity {
             inner.addView(head, lp(-1, -2, 0, px(6), 0, 0));
             head.measure(View.MeasureSpec.makeMeasureSpec(colW, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED);
             listH = colH - px(6) - head.getMeasuredHeight();
-            FrameLayout window = new FrameLayout(this);
+            FrameLayout window = new FrameLayout(this) {
+                @Override
+                protected float getBottomFadingEdgeStrength() {
+                    return 1f;
+                }
+
+                @Override
+                protected float getTopFadingEdgeStrength() {
+                    return 0f;
+                }
+            };
             LinearLayout list = column();
             FrameLayout.LayoutParams ll = new FrameLayout.LayoutParams(listW, 3 * listH);
             ll.leftMargin = px(20 - RING);
             ll.topMargin = px(4);
             window.addView(list, ll);
-            View fade = new View(this);
-            fade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[] {PANEL & 0x00FFFFFF, 0xE6000000 | (PANEL & 0x00FFFFFF), PANEL}));
-            window.addView(fade, new FrameLayout.LayoutParams(-1, px(112), Gravity.BOTTOM));
+            // The list melts away at the foot; a painted fade would show over the picture.
+            window.setVerticalFadingEdgeEnabled(true);
+            window.setFadingEdgeLength(px(112));
             inner.addView(window, new LinearLayout.LayoutParams(-1, listH));
             panel.addView(inner, new FrameLayout.LayoutParams(-1, -1));
             lists[i] = list;
@@ -321,35 +368,15 @@ public final class Scoreboard extends Activity {
             cl.leftMargin = side + i * (colW + gap);
             cl.topMargin = gridTop;
             root.addView(panel, cl);
+            pics[i] = image(ICONS[i]);
+            FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(px(PIC), px(PIC));
+            pl.leftMargin = cl.leftMargin + px(20);
+            pl.topMargin = gridTop - px(PIC_UP);
+            root.addView(pics[i], pl);
+            final int sport = i;
+            ui.postDelayed(() -> play(sport), 350 + 220 * i);
         }
         return root;
-    }
-
-    /** The three slanted stripes before SPORTS. */
-    private final class Stripes extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-
-        Stripes() {
-            super(Scoreboard.this);
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            float w = px(10), gap = px(6), h = getHeight();
-            float slant = h * (float) Math.tan(Math.toRadians(14));
-            for (int i = 0; i < 3; i++) {
-                float x = i * (w + gap);
-                path.reset();
-                path.moveTo(x + slant, 0);
-                path.lineTo(x + slant + w, 0);
-                path.lineTo(x + w, h);
-                path.lineTo(x, h);
-                path.close();
-                paint.setColor(ACCENT[i]);
-                c.drawPath(path, paint);
-            }
-        }
     }
 
     /** "IST": the stick's time zone data names India's zone only as "GMT+05:30". */
@@ -359,19 +386,35 @@ public final class Scoreboard extends Activity {
         return tz.getDisplayName(false, TimeZone.SHORT, EN);
     }
 
-    /** Icon tile, the sport's name, and a count or note on the right. */
+    /** The sport's name beside its picture (which stands over the card, see {@link #build}), and a count or note on the right. */
     private View header(int i) {
         LinearLayout h = row();
-        h.setPadding(px(28), px(22), px(28), px(22));
-        FrameLayout tile = new FrameLayout(this);
-        tile.setBackground(round(SOFT_ACCENT[i], px(12)));
-        ImageView ic = icon(ICONS[i], ACCENT[i], 26);
-        tile.addView(ic, new FrameLayout.LayoutParams(px(26), px(26), Gravity.CENTER));
-        h.addView(tile, new LinearLayout.LayoutParams(px(44), px(44)));
-        h.addView(cond(NAMES[i].toUpperCase(EN), 32, "Bold", TEXT, 0.06f), grow(px(14), px(14)));
-        metas[i] = cond("", 18, "SemiBold", MUTED, 0.1f);
+        h.setPadding(px(20 + PIC + 12), 0, px(28), 0);
+        h.setMinimumHeight(px(84));
+        h.addView(text(NAMES[i], NAME, true, TEXT), grow(0, px(14)));
+        metas[i] = text("", SMALL, true, MUTED);
         h.addView(metas[i]);
         return h;
+    }
+
+    /** The sport's picture has a go: the bat swings, the car drives in, the racket hits one back. */
+    private void play(int i) {
+        ImageView v = pics[i];
+        v.animate().cancel();
+        v.setTranslationX(0);
+        v.setRotation(0);
+        if (Sports.F1.equals(SPORTS[i])) {      // it faces left, so it comes from the right
+            v.setTranslationX(px(330));
+            v.animate().translationX(0).setDuration(750).setInterpolator(new OvershootInterpolator(0.9f)).start();
+            return;
+        }
+        // Both turn about the handle: the bat's is top right, the racket's bottom left.
+        boolean bat = Sports.CRICKET.equals(SPORTS[i]);
+        v.setPivotX(px(PIC) * (bat ? 0.75f : 0.25f));
+        v.setPivotY(px(PIC) * (bat ? 0.12f : 0.88f));
+        v.animate().rotation(bat ? 38 : 32).setDuration(260).setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> v.animate().rotation(0).setDuration(620)
+                        .setInterpolator(new OvershootInterpolator(4f)).start()).start();
     }
 
     // ---- content ----
@@ -424,24 +467,18 @@ public final class Scoreboard extends Activity {
     }
 
     private Entry label(String words) {
-        TextView t = cond(words, 16, "SemiBold", MUTED, 0.14f);
+        TextView t = text(words, SMALL, true, MUTED);
         t.setPadding(px(RING), 0, 0, px(10));
         return new Entry(t, false, null, 0, 0, 0, px(14));
     }
 
-    private Entry empty(String words) {
-        LinearLayout v = row();
-        v.setGravity(Gravity.CENTER);
-        v.setPadding(px(28), px(28), px(28), px(28));
-        GradientDrawable box = round(0, px(16));
-        box.setStroke(Math.max(1, px(1)), DASH, px(6), px(5));
-        v.setBackground(box);
-        v.addView(icon(R.drawable.ic_calendar, MUTED, 20));
-        v.addView(body(words, 18, false, MUTED), lp(-2, -2, px(10), 0, 0, 0));
-        FrameLayout pad = new FrameLayout(this);
-        pad.setPadding(px(RING), px(RING), px(RING), px(RING));
-        pad.addView(v);
-        return new Entry(pad, false, null, 0, 0, 0, 0);
+    /** Nothing to show for sport {@code i} on this tab. */
+    private Entry empty(int i) {
+        LinearLayout v = column();
+        v.setPadding(px(RING + 22), px(RING + 20), px(RING + 22), px(20));
+        v.addView(text(QUIET[i][tab][0], NAME, true, TEXT));
+        v.addView(text(QUIET[i][tab][1], SMALL, false, MUTED), lp(-2, -2, 0, px(10), 0, 0));
+        return new Entry(v, false, null, 0, 0, 0, 0);
     }
 
     /** A focusable card's box: room for the ring, then the design's padding; children are spaced by {@code gap}. */
@@ -466,16 +503,16 @@ public final class Scoreboard extends Activity {
         return r;
     }
 
-    private TextView tag(String words, int i, boolean plain) {
-        TextView t = cond(words.toUpperCase(EN), 16, "Bold", plain ? SOFT : ACCENT[i], 0.1f);
+    private TextView tag(String words) {
+        TextView t = text(words, SMALL, true, SOFT);
         t.setPadding(px(10), px(4), px(10), px(4));
-        t.setBackground(round(plain ? CHIP : SOFT_ACCENT[i], px(6)));
+        t.setBackground(round(CHIP, px(6)));
         return t;
     }
 
     /** A team code in a chip, or a player's initials in a circle. */
     private TextView code(String words, boolean avatar, int colour) {
-        TextView t = cond(words, avatar ? 18 : 20, "Bold", colour, 0.04f);
+        TextView t = text(words, SMALL, true, colour);
         t.setGravity(Gravity.CENTER);
         t.setBackground(round(CHIP, avatar ? px(22) : px(8)));
         t.setLayoutParams(avatar ? new LinearLayout.LayoutParams(px(44), px(44)) : new LinearLayout.LayoutParams(px(56), px(36)));
@@ -494,21 +531,21 @@ public final class Scoreboard extends Activity {
         return v;
     }
 
-    /** "12:30" with a small "PM" after it. */
+    /** "12:30" with a small "pm" after it. */
     private static CharSequence clock(long t) {
         String hm = new SimpleDateFormat("h:mm", EN).format(new Date(t));
-        String ap = new SimpleDateFormat("a", EN).format(new Date(t)).toUpperCase(EN);
+        String ap = new SimpleDateFormat("a", EN).format(new Date(t)).toLowerCase(EN);
         SpannableString out = new SpannableString(hm + " " + ap);
-        out.setSpan(new RelativeSizeSpan(0.46f), hm.length(), out.length(), 0);
+        out.setSpan(new RelativeSizeSpan(0.6f), hm.length(), out.length(), 0);
         return out;
     }
 
     /** A day over a time, right-aligned. */
-    private View when(String day, long t, int dayColour, float size) {
+    private View when(String day, long t, int dayColour, int size) {
         LinearLayout v = column();
         v.setGravity(Gravity.END);
-        v.addView(cond(day.toUpperCase(EN), 17, "SemiBold", dayColour, 0.12f));
-        TextView time = cond("", size, "Bold", TEXT, 0);
+        v.addView(text(day, SMALL, true, dayColour));
+        TextView time = text("", size, true, TEXT);
         time.setText(clock(t));
         v.addView(time, lp(-2, -2, 0, px(4), 0, 0));
         return v;
@@ -544,12 +581,12 @@ public final class Scoreboard extends Activity {
         v.addView(line, new LinearLayout.LayoutParams(-1, Math.max(1, px(1))));
         LinearLayout r = row();
         if (day != null) {
-            r.addView(body(day, 18, false, day.startsWith("●") ? LIVE : SOFT));
-            if (!where.isEmpty()) r.addView(body("·", 18, false, MUTED), lp(-2, -2, px(8), 0, px(8), 0));
+            r.addView(text(day, SMALL, false, day.startsWith("●") ? LIVE : SOFT));
+            if (!where.isEmpty()) r.addView(text("·", SMALL, false, MUTED), lp(-2, -2, px(8), 0, px(8), 0));
         } else if (!where.isEmpty()) {
             r.addView(icon(R.drawable.ic_pin, MUTED, 18), lp(px(18), px(18), 0, 0, px(8), 0));
         }
-        r.addView(body(where, 18, false, MUTED), grow(0, 0));
+        r.addView(text(where, SMALL, false, MUTED), grow(0, 0));
         v.addView(r, lp(-1, -2, 0, px(14), 0, 0));
         return v;
     }
@@ -557,7 +594,7 @@ public final class Scoreboard extends Activity {
     private View pinned(String where) {
         LinearLayout r = row();
         r.addView(icon(R.drawable.ic_pin, MUTED, 18), lp(px(18), px(18), 0, 0, px(8), 0));
-        r.addView(body(where, 18, false, MUTED), grow(0, 0));
+        r.addView(text(where, SMALL, false, MUTED), grow(0, 0));
         return r;
     }
 
@@ -606,32 +643,32 @@ public final class Scoreboard extends Activity {
         boolean tennis = Sports.TENNIS.equals(sport);
         for (int k = 0; k < next.size(); k++) {
             Sports.Fixture f = next.get(k);
-            if (!tennis && k == FULL_CARDS) out.add(label("LATER"));
+            if (!tennis && k == FULL_CARDS) out.add(label("Later"));
             if (!tennis && k >= FULL_CARDS) {
                 out.add(card(laterRow(f, i), f, CARD, 0, 12));
                 continue;
             }
             boolean soonest = k == 0 && live.isEmpty();
-            out.add(card(fixtureCard(f, i, soonest, now), f, CARD, soonest ? ACCENT[i] : 0, 16));
+            out.add(card(fixtureCard(f, i, soonest, now), f, CARD, 0, 16));
         }
         if (out.isEmpty()) {
-            out.add(empty(tennis ? "Matches show once a draw is out" : "Nothing scheduled"));
+            out.add(empty(i));
             return "";
         }
-        return live.isEmpty() ? next.size() + " UPCOMING" : live.size() + " LIVE";
+        return live.isEmpty() ? next.size() + " upcoming" : live.size() + " live";
     }
 
     /** Tournament and stage; the sides beside the day and time; the venue. */
     private View fixtureCard(Sports.Fixture f, int i, boolean soonest, long now) {
         boolean tennis = Sports.TENNIS.equals(f.sport);
         LinearLayout c = box(20, 22, 16);
-        put(c, spread(body(tournament(f), 18, false, MUTED), f.stage.isEmpty() ? null : tag(f.stage, i, false)));
+        put(c, spread(text(tournament(f), SMALL, false, MUTED), f.stage.isEmpty() ? null : tag(f.stage)));
         LinearLayout teams = column();
         teams.addView(side(f, true, tennis));
         teams.addView(side(f, false, tennis), lp(-1, -2, 0, px(12), 0, 0));
         LinearLayout middle = row();
         middle.addView(teams, grow(0, 0));
-        middle.addView(when(day(f.start, now, false), f.start, soonest ? ACCENT[i] : MUTED, 48), lp(-2, -2, px(12), 0, 0, 0));
+        middle.addView(when(day(f.start, now, false), f.start, soonest ? TEXT : MUTED, BIG), lp(-2, -2, px(12), 0, 0, 0));
         put(c, middle);
         put(c, foot(null, tennis ? place(f.venue, 2) : f.venue));
         return c;
@@ -643,7 +680,7 @@ public final class Scoreboard extends Activity {
         String name = a ? f.a : f.b;
         int colour = tbd(name) ? MUTED : TEXT;
         r.addView(badge(f, a, tennis, colour));
-        r.addView(body(tennis ? Sports.surname(name) : name, 26, true, colour), grow(px(14), 0));
+        r.addView(text(tennis ? Sports.surname(name) : name, NAME, true, colour), grow(px(14), 0));
         return r;
     }
 
@@ -652,9 +689,9 @@ public final class Scoreboard extends Activity {
         LinearLayout r = row();
         int o = px(RING);
         r.setPadding(o + px(18), o + px(14), o + px(18), o + px(14));
-        r.addView(body(tournament(f), 18, false, MUTED), grow(0, 0));
-        r.addView(cond(Sports.shortCode(f.aShort, f.a) + " v " + Sports.shortCode(f.bShort, f.b), 22, "Bold", TEXT, 0), lp(-2, -2, px(12), 0, 0, 0));
-        if (!f.stage.isEmpty()) r.addView(tag(f.stage, i, true), lp(-2, -2, px(12), 0, 0, 0));
+        r.addView(text(tournament(f), SMALL, false, MUTED), grow(0, 0));
+        r.addView(text(Sports.shortCode(f.aShort, f.a) + " v " + Sports.shortCode(f.bShort, f.b), TEXTS, true, TEXT), lp(-2, -2, px(12), 0, 0, 0));
+        if (!f.stage.isEmpty()) r.addView(tag(f.stage), lp(-2, -2, px(12), 0, 0, 0));
         return r;
     }
 
@@ -668,7 +705,7 @@ public final class Scoreboard extends Activity {
             }
         }
         if (round == null) {
-            out.add(empty("No races scheduled"));
+            out.add(empty(i));
             return "";
         }
         List<Sports.Fixture> weekend = new ArrayList<>(), later = new ArrayList<>();
@@ -679,18 +716,18 @@ public final class Scoreboard extends Activity {
         }
         Sports.Fixture race = weekend.get(weekend.size() - 1);
         boolean thisWeek = race.start - now < 7 * 86400_000L;
-        out.add(card(weekendCard(weekend, i, thisWeek ? "THIS WEEKEND" : "ROUND " + round, now), race, CARD, 0, 16));
-        if (!later.isEmpty()) out.add(label("NEXT ROUNDS"));
+        out.add(card(weekendCard(weekend, i, thisWeek ? "This weekend" : "Round " + round, now), race, CARD, 0, 16));
+        if (!later.isEmpty()) out.add(label("Next rounds"));
         for (Sports.Fixture f : later) out.add(card(roundCard(f, i), f, CARD, 0, 16));
-        return thisWeek ? "RACE WEEKEND" : "NEXT ROUND";
+        return thisWeek ? "Race weekend" : "Next round";
     }
 
     private View weekendCard(List<Sports.Fixture> sessions, int i, String kicker, long now) {
         Sports.Fixture race = sessions.get(sessions.size() - 1);
         LinearLayout c = box(20, 22, 16);
         LinearLayout title = column();
-        title.addView(cond(kicker, 16, "Bold", ACCENT[i], 0.14f));
-        title.addView(cond(gp(race.event).toUpperCase(EN), 40, "Bold", TEXT, 0), lp(-2, -2, 0, px(6), 0, 0));
+        title.addView(text(kicker, SMALL, true, SOFT));
+        title.addView(text(gp(race.event), BIG, true, TEXT), lp(-2, -2, 0, px(6), 0, 0));
         put(c, title);
         put(c, pinned(place(race.venue, 2)));
         LinearLayout list = column();
@@ -709,19 +746,19 @@ public final class Scoreboard extends Activity {
         boolean race = "Race".equals(f.session);
         LinearLayout r = row();
         r.setPadding(px(14), px(14), px(14), px(14));
-        if (race) r.setBackground(round(SOFT_ACCENT[i], px(12)));
+        if (race) r.setBackground(round(RACE, px(12)));
         r.setAlpha(f.done() ? 0.45f : 1f);
         LinearLayout d = column();
-        d.addView(cond(day(f.start, now, true).toUpperCase(EN), 16, "SemiBold", isNext || race ? ACCENT[i] : MUTED, 0.12f));
-        TextView t = cond("", 30, "Bold", TEXT, 0);
+        d.addView(text(day(f.start, now, true), SMALL, true, isNext || race ? TEXT : MUTED));
+        TextView t = text("", NAME, true, TEXT);
         t.setText(clock(f.start));
         d.addView(t, lp(-2, -2, 0, px(2), 0, 0));
         r.addView(d, new LinearLayout.LayoutParams(px(152), -2));
-        r.addView(body(f.stage, race ? 28 : 24, true, TEXT), grow(px(12), px(12)));
+        r.addView(text(f.stage, race ? NAME : TEXTS, true, TEXT), grow(px(12), px(12)));
         if (f.live() || isNext) {
-            TextView pill = cond(f.live() ? "LIVE" : "NEXT", 16, "Bold", f.live() ? TEXT : BG, 0.12f);
+            TextView pill = text(f.live() ? "Live" : "Next", SMALL, true, f.live() ? TEXT : BG);
             pill.setPadding(px(12), px(5), px(12), px(5));
-            pill.setBackground(round(f.live() ? LIVE : ACCENT[i], px(16)));
+            pill.setBackground(round(f.live() ? LIVE : TEXT, px(16)));
             r.addView(pill);
         } else if (race) {
             ImageView flag = new ImageView(this);
@@ -736,11 +773,11 @@ public final class Scoreboard extends Activity {
         LinearLayout c = box(20, 22, 10);
         SimpleDateFormat dm = new SimpleDateFormat("d MMM", EN);
         // Weekends run from the Friday to the race; in IST a Sunday race can fall on Monday.
-        String dates = dm.format(new Date(f.start - 3 * 86400_000L)) + " – " + dm.format(new Date(f.start));
-        put(c, spread(cond("ROUND " + f.round, 16, "Bold", ACCENT[i], 0.14f), tag(dates, i, false)));
-        put(c, cond(gp(f.event).toUpperCase(EN), 32, "Bold", TEXT, 0));
-        put(c, spread(body(place(f.venue, 1), 18, false, MUTED),
-                when("Race · " + new SimpleDateFormat("EEE", EN).format(new Date(f.start)), f.start, MUTED, 30)));
+        String dates = dm.format(new Date(f.start - 3 * 86400_000L)) + " to " + dm.format(new Date(f.start));
+        put(c, spread(text("Round " + f.round, SMALL, true, SOFT), tag(dates)));
+        put(c, text(gp(f.event), NAME, true, TEXT));
+        put(c, spread(text(place(f.venue, 1), SMALL, false, MUTED),
+                when("Race · " + new SimpleDateFormat("EEE", EN).format(new Date(f.start)), f.start, MUTED, NAME)));
         return c;
     }
 
@@ -756,17 +793,17 @@ public final class Scoreboard extends Activity {
         }
         Collections.reverse(done);      // newest first
         if (done.isEmpty()) {
-            out.add(empty("No recent results"));
+            out.add(empty(i));
             return "";
         }
         if (Sports.F1.equals(sport)) {
             out.add(card(raceCard(done.get(0), i, now), done.get(0), CARD, 0, 16));
-            if (done.size() > 1) out.add(label("EARLIER"));
+            if (done.size() > 1) out.add(label("Earlier"));
             for (int k = 1; k < done.size(); k++) out.add(card(earlierRace(done.get(k), i, now), done.get(k), CARD, 0, 16));
-            return "LAST RACE";
+            return "Last race";
         }
         for (Sports.Fixture f : done) out.add(card(scoreCard(f, i, now), f, CARD, 0, 16));
-        return Sports.TENNIS.equals(sport) ? tournament(done.get(0)).toUpperCase(EN) : "LAST 7 DAYS";
+        return Sports.TENNIS.equals(sport) ? tournament(done.get(0)) : "Last 7 days";
     }
 
     /** A played or live match: tournament and stage, each side with its score, how it ended, then day and venue. */
@@ -774,7 +811,7 @@ public final class Scoreboard extends Activity {
         boolean tennis = Sports.TENNIS.equals(f.sport);
         boolean retired = f.note.toLowerCase(EN).contains("retired");
         LinearLayout c = box(20, 22, 16);
-        put(c, spread(body(tournament(f), 18, false, MUTED), f.stage.isEmpty() ? null : tag(f.stage, i, false)));
+        put(c, spread(text(tournament(f), SMALL, false, MUTED), f.stage.isEmpty() ? null : tag(f.stage)));
         LinearLayout teams = column();
         teams.addView(scoreRow(f, true, tennis, retired, i));
         teams.addView(scoreRow(f, false, tennis, retired, i), lp(-1, -2, 0, px(12), 0, 0));
@@ -785,10 +822,13 @@ public final class Scoreboard extends Activity {
             GradientDrawable g = new GradientDrawable();
             g.setShape(GradientDrawable.OVAL);
             boolean decided = f.live() || !f.won.isEmpty();
-            g.setColor(f.live() ? LIVE : decided ? ACCENT[i] : NO_RESULT);
+            g.setColor(f.live() ? LIVE : decided ? TEXT : NO_RESULT);
             dot.setBackground(g);
             res.addView(dot, new LinearLayout.LayoutParams(px(10), px(10)));
-            res.addView(body(Sports.spell(f.note), 21, true, decided ? TEXT : SOFT), grow(px(10), 0));
+            res.addView(text(Sports.spell(f.note), TEXTS, true, decided ? TEXT : SOFT), grow(px(10), 0));
+            // Beside two scores a side, the overs would cut the country's name short.
+            String ov = overs(f.scoreA) + overs(f.scoreB);
+            if (f.live() && twoInnings(f)) res.addView(text(ov, SMALL, false, MUTED), lp(-2, -2, px(12), 0, 0, 0));
             put(c, res);
         }
         String when = f.live() ? "●  Live" : day(f.start, now, false);
@@ -796,6 +836,16 @@ public final class Scoreboard extends Activity {
                 : tennis ? place(f.venue, 2) : f.venue;
         put(c, foot(when, where));
         return c;
+    }
+
+    private static boolean twoInnings(Sports.Fixture f) {
+        return f.scoreA.contains("&") || f.scoreB.contains("&");
+    }
+
+    /** "16.3 ov" from a score like "169/5 (16.3/20 ov)", or nothing. */
+    private static String overs(String score) {
+        Matcher m = OVERS.matcher(score);
+        return m.find() ? m.group(1).replaceAll("\\.0$", "") + " ov" : "";
     }
 
     /** One side: code or avatar, name, the winner's mark (tennis), and runs and overs or games per set. */
@@ -806,29 +856,30 @@ public final class Scoreboard extends Activity {
         String name = a ? f.a : f.b, mine = a ? f.scoreA : f.scoreB, theirs = a ? f.scoreB : f.scoreA;
         LinearLayout r = row();
         r.addView(badge(f, a, tennis, colour));
-        TextView n = body(tennis ? Sports.surname(name) : name, 26, true, colour);
+        TextView n = text(tennis ? Sports.surname(name) : name, NAME, true, colour);
         if (!tennis) {
             r.addView(n, grow(px(14), px(12)));
             if (!mine.isEmpty()) {
                 int cut = mine.indexOf(" (");
                 // Two innings in a Test need the room a long country name would lose.
-                r.addView(cond(cut < 0 ? mine : mine.substring(0, cut), mine.contains("&") ? 34 : 44, "Bold", colour, 0));
-                Matcher m = OVERS.matcher(mine);
-                TextView ov = cond(m.find() ? m.group(1) : "", 18, "Medium", MUTED, 0);
-                ov.setGravity(Gravity.END);
-                r.addView(ov, new LinearLayout.LayoutParams(px(56), -2));
+                r.addView(text(cut < 0 ? mine : mine.substring(0, cut), mine.contains("&") ? NAME : BIG, true, colour));
+                if (!twoInnings(f)) {
+                    TextView ov = text(overs(mine), SMALL, false, MUTED);
+                    ov.setGravity(Gravity.END);
+                    r.addView(ov, new LinearLayout.LayoutParams(px(84), -2));
+                }
             }
             return r;
         }
         r.addView(n, lp(-2, -2, px(14), 0, 0, 0));
-        if (won) r.addView(icon(R.drawable.ic_win, ACCENT[i], 16), lp(px(16), px(16), px(10), 0, 0, 0));
-        if (lost && retired) r.addView(tag("RET", i, true), lp(-2, -2, px(10), 0, 0, 0));
+        if (won) r.addView(icon(R.drawable.ic_win, TEXT, 16), lp(px(16), px(16), px(10), 0, 0, 0));
+        if (lost && retired) r.addView(tag("Ret."), lp(-2, -2, px(10), 0, 0, 0));
         // A spacer, zero high: a plain View with wrap-content height would take all the height offered.
         r.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1f));
         String[] g = mine.trim().split(" "), o = theirs.trim().split(" ");
         for (int k = 0; k < g.length && !g[k].isEmpty(); k++) {
             boolean set = k < o.length && num(g[k]) > num(o[k]);
-            TextView cell = cond(g[k], 30, "Bold", set ? TEXT : DIM, 0);
+            TextView cell = text(g[k], NAME, true, set ? TEXT : DIM);
             cell.setGravity(Gravity.CENTER);
             if (set) cell.setBackground(round(WIN_CELL, px(8)));
             r.addView(cell, lp(px(44), px(46), px(4), 0, 0, 0));
@@ -848,16 +899,16 @@ public final class Scoreboard extends Activity {
     private View raceCard(Sports.Fixture f, int i, long now) {
         LinearLayout c = box(20, 22, 16);
         LinearLayout title = column();
-        title.addView(spread(cond("RACE RESULT", 16, "Bold", ACCENT[i], 0.14f), body(day(f.start, now, false), 18, false, SOFT)));
-        title.addView(cond(gp(f.event).toUpperCase(EN), 40, "Bold", TEXT, 0), lp(-2, -2, 0, px(6), 0, 0));
+        title.addView(spread(text("Race result", SMALL, true, SOFT), text(day(f.start, now, false), SMALL, false, SOFT)));
+        title.addView(text(gp(f.event), BIG, true, TEXT), lp(-2, -2, 0, px(6), 0, 0));
         put(c, title);
         LinearLayout p1 = row();
         p1.setPadding(px(18), px(18), px(18), px(18));
-        p1.setBackground(round(SOFT_ACCENT[i], px(14)));
-        p1.addView(cond("P1", 64, "BoldItalic", ACCENT[i], 0));
+        p1.setBackground(round(RACE, px(14)));
+        p1.addView(image(MEDALS[0]), new LinearLayout.LayoutParams(px(76), px(76)));
         LinearLayout who = column();
-        who.addView(cond("WINNER", 18, "SemiBold", SOFT, 0.12f));
-        who.addView(body(f.a, 30, true, TEXT), lp(-2, -2, 0, px(2), 0, 0));
+        who.addView(text("Winner", SMALL, true, SOFT));
+        who.addView(text(f.a, NAME, true, TEXT), lp(-2, -2, 0, px(2), 0, 0));
         p1.addView(who, grow(px(18), px(12)));
         p1.addView(driver(f.flagA, f.aShort, 45));
         put(c, p1);
@@ -867,11 +918,12 @@ public final class Scoreboard extends Activity {
             for (int k = 0; k < places.length; k++) {
                 String[] p = places[k].split("\\|", -1);
                 LinearLayout r = row();
-                r.setPadding(px(18), px(14), px(18), px(14));
-                r.addView(cond("P" + (k + 2), 34, "BoldItalic", SOFT, 0), new LinearLayout.LayoutParams(px(54), -2));
+                r.setPadding(px(18), px(8), px(18), px(8));
+                r.addView(k + 1 < MEDALS.length ? image(MEDALS[k + 1]) : text("P" + (k + 2), TEXTS, true, SOFT),
+                        lp(px(48), px(48), 0, 0, px(16), 0));
                 r.addView(driver(p.length > 2 ? p[2] : "", "", 27));
-                r.addView(body(p[0], 24, true, MUTED), grow(px(12), 0));
-                r.addView(cond(p.length > 1 ? p[1] : "", 20, "SemiBold", MUTED, 0));
+                r.addView(text(p[0], TEXTS, true, MUTED), grow(px(12), 0));
+                r.addView(text(p.length > 1 ? p[1] : "", SMALL, true, MUTED));
                 podium.addView(r);
                 View line = new View(this);
                 line.setBackgroundColor(CHIP);
@@ -885,11 +937,11 @@ public final class Scoreboard extends Activity {
 
     private View earlierRace(Sports.Fixture f, int i, long now) {
         LinearLayout c = box(20, 22, 10);
-        put(c, spread(cond("RACE RESULT", 16, "Bold", ACCENT[i], 0.14f), body(day(f.start, now, false), 18, false, SOFT)));
-        put(c, cond(gp(f.event).toUpperCase(EN), 32, "Bold", TEXT, 0));
+        put(c, spread(text("Race result", SMALL, true, SOFT), text(day(f.start, now, false), SMALL, false, SOFT)));
+        put(c, text(gp(f.event), NAME, true, TEXT));
         LinearLayout r = row();
-        r.addView(cond("P1", 40, "BoldItalic", ACCENT[i], 0));
-        r.addView(body(f.a, 26, true, TEXT), grow(px(14), px(12)));
+        r.addView(image(MEDALS[0]), new LinearLayout.LayoutParams(px(48), px(48)));
+        r.addView(text(f.a, NAME, true, TEXT), grow(px(14), px(12)));
         r.addView(driver(f.flagA, f.aShort, 36));
         put(c, r);
         return c;
@@ -898,7 +950,7 @@ public final class Scoreboard extends Activity {
     /** A driver's number in the team's colour, or the three-letter code if the number is unknown. */
     private View driver(String key, String code, float h) {
         Drawable number = Flags.badge(this, key);
-        if (number == null) return cond(code, 22, "Bold", TEXT, 0);
+        if (number == null) return text(code, TEXTS, true, TEXT);
         View v = new View(this);
         v.setBackground(number);
         v.setLayoutParams(new LinearLayout.LayoutParams(px(h * 4 / 3), px(h)));
@@ -917,8 +969,7 @@ public final class Scoreboard extends Activity {
             boolean on = k == tab;
             t.setBackground(on ? round(TEXT, px(28)) : null);
             t.setTextColor(on ? BG : MUTED);
-            t.setTypeface(Fonts.outfit(this, on ? 700 : 600));
-        }
+                    }
         for (int c = 0; c < entries.size(); c++) {
             List<Entry> list = entries.get(c);
             for (int k = 0; k < list.size(); k++) {
@@ -973,6 +1024,12 @@ public final class Scoreboard extends Activity {
     }
 
     private void key(int code) {
+        int from = inTabs ? -1 : col;
+        press(code);
+        if (!inTabs && detail == null && col != from) play(col);
+    }
+
+    private void press(int code) {
         boolean select = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
         if (detail != null) {
             if (select) closeDetail();
@@ -1052,13 +1109,13 @@ public final class Scoreboard extends Activity {
         int i = Arrays.asList(SPORTS).indexOf(f.sport);
         LinearLayout v = column();
         v.setPadding(px(48), px(50), px(48), px(44));
-        v.setBackground(panel(ACCENT[i], 24));
+        v.setBackground(panel(24, SHEET));
         v.setElevation(px(24));
 
         boolean session = Sports.F1.equals(f.sport) && !f.session.isEmpty();
-        String kicker = session ? "ROUND " + f.round : f.stage;
-        if (!kicker.isEmpty()) v.addView(cond(kicker.toUpperCase(EN), 18, "Bold", ACCENT[i], 0.14f));
-        v.addView(cond((Sports.F1.equals(f.sport) ? gp(f.event) : tournament(f)).toUpperCase(EN), 48, "Bold", TEXT, 0),
+        String kicker = session ? "Round " + f.round : f.stage;
+        if (!kicker.isEmpty()) v.addView(text(kicker, SMALL, true, SOFT));
+        v.addView(text((Sports.F1.equals(f.sport) ? gp(f.event) : tournament(f)), BIG, true, TEXT),
                 lp(-2, -2, 0, px(8), 0, 0));
 
         List<String[]> facts = new ArrayList<>();
@@ -1091,8 +1148,8 @@ public final class Scoreboard extends Activity {
         }
         for (int k = 0; k < facts.size(); k++) {
             LinearLayout r = row();
-            r.addView(cond(facts.get(k)[0].toUpperCase(EN), 18, "SemiBold", MUTED, 0.14f), new LinearLayout.LayoutParams(px(240), -2));
-            r.addView(body(facts.get(k)[1], 26, true, TEXT), grow(0, 0));
+            r.addView(text(facts.get(k)[0], SMALL, true, MUTED), new LinearLayout.LayoutParams(px(240), -2));
+            r.addView(text(facts.get(k)[1], NAME, true, TEXT), grow(0, 0));
             v.addView(r, lp(-1, -2, 0, px(k == 0 ? 32 : 16), 0, 0));
         }
 

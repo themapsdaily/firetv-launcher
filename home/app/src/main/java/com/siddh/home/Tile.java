@@ -29,7 +29,8 @@ final class Tile extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gloss = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shine = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Matrix matrix = new Matrix();
+    private final Matrix matrix = new Matrix(), shineMove = new Matrix();
+    private LinearGradient shineBand;
     private final RectF rect = new RectF();
     private final float radius, gap;
     private boolean focused;
@@ -62,6 +63,9 @@ final class Tile extends View {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         rect.set(0, 0, w, h);
         gloss.setShader(new LinearGradient(0, 0, 0, h * 0.55f, 0x33FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        shineBand = new LinearGradient(-w * 0.25f, 0, w * 0.25f, h,
+                new int[] {0x00FFFFFF, 0x40FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
+        shine.setShader(shineBand);
         shaded = null;
         setPivotX(w / 2f);
         setPivotY(docked ? h : h / 2f);
@@ -127,8 +131,8 @@ final class Tile extends View {
         c.drawRoundRect(rect, radius, radius, gloss);
         if (shineAt > -0.4f && shineAt < 1.4f) {
             float x = shineAt * w;
-            shine.setShader(new LinearGradient(x - w * 0.25f, 0, x + w * 0.25f, h,
-                    new int[] {0x00FFFFFF, 0x40FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+            shineMove.setTranslate(x, 0);
+            shineBand.setLocalMatrix(shineMove);
             c.drawRoundRect(rect, radius, radius, shine);
         }
         // The ring stands off the tile by a small gap, so it shows on white art (YouTube, Netflix)

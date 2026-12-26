@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
-# Local test run: an Android 9 TV emulator at 1080p (the stick's Android version and screen), then
-# install.sh against it, so changes are checked on the PC before they go to the Fire TV.
+# Local test run: an Android TV emulator at 1080p (the stick's screen), then install.sh against it,
+# so changes are checked on the computer before they go to the Fire TV. On Windows it is Android 9,
+# the stick's version; Apple-silicon Macs have no TV image older than Android 12, so there it is 12.
 #   ./emulator.sh            create the emulator once, start it if needed, build and install Home
 #   ./emulator.sh --stop     shut the emulator down
-# Needs the SDK's emulator and system-images;android-28;android-tv;x86 (sdkmanager), Windows
-# Hypervisor Platform turned on, JAVA_HOME, and ADB (path to adb).
+# Needs the SDK's emulator and the system image named below (sdkmanager), JAVA_HOME, and ADB (path to
+# adb). Windows also needs Windows Hypervisor Platform turned on.
 # Fire OS parts have nothing to act on here: there is no Amazon home for Guard to replace, and no FanCode.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-SDK=${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}
+case "$(uname -s)" in
+  Darwin)
+    SDK=${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}
+    EMULATOR=$SDK/emulator/emulator AVDMANAGER=$SDK/cmdline-tools/latest/bin/avdmanager
+    IMAGE="system-images;android-31;android-tv;arm64-v8a" AVD_HOME=$HOME/.android/avd ;;
+  *)
+    SDK=${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}
+    EMULATOR=$SDK/emulator/emulator.exe AVDMANAGER=$SDK/cmdline-tools/latest/bin/avdmanager.bat
+    IMAGE="system-images;android-28;android-tv;x86" AVD_HOME=${USERPROFILE:-}/.android/avd ;;
+esac
 AVD=firetv
 SERIAL=emulator-5554
 ADB=${ADB:-adb}
@@ -22,18 +32,17 @@ if [[ ${1:-} == --stop ]]; then
   exit 0
 fi
 
-if ! "$SDK/emulator/emulator.exe" -list-avds | tr -d '\r' | grep -qx "$AVD"; then
-  echo no | "$SDK/cmdline-tools/latest/bin/avdmanager.bat" create avd -n "$AVD" \
-    -k "system-images;android-28;android-tv;x86" -d tv_1080p >/dev/null
+if ! "$EMULATOR" -list-avds | tr -d '\r' | grep -qx "$AVD"; then
+  echo no | "$AVDMANAGER" create avd -n "$AVD" \
+    -k "$IMAGE" -d tv_1080p >/dev/null
   # The stick has about 1 GB; give the emulator a little more so it boots quickly.
-  cfg="$USERPROFILE/.android/avd/$AVD.avd/config.ini"
-  sed -i 's/^hw.ramSize=.*/hw.ramSize=1536/' "$cfg"
-  grep -q '^hw.ramSize=' "$cfg" || echo 'hw.ramSize=1536' >> "$cfg"
-  echo "created emulator $AVD (Android 9 TV, 1080p)"
+  cfg="$AVD_HOME/$AVD.avd/config.ini"
+  { grep -v '^hw.ramSize=' "$cfg"; echo 'hw.ramSize=1536'; } > "$cfg.new" && mv "$cfg.new" "$cfg"
+  echo "created emulator $AVD (1080p TV)"
 fi
 
 if ! "$ADB" devices | grep -q "^$SERIAL"; then
-  "$SDK/emulator/emulator.exe" -avd "$AVD" -no-snapshot-save -no-boot-anim -gpu auto >/dev/null 2>&1 &
+  "$EMULATOR" -avd "$AVD" -no-snapshot-save -no-boot-anim -gpu auto >/dev/null 2>&1 &
   echo "starting emulator..."
   "$ADB" -s "$SERIAL" wait-for-device
   until [[ $(adb_ shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; do sleep 2; done

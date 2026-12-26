@@ -58,7 +58,11 @@ if [[ ${1:-} == --undo ]]; then
   exit 0
 fi
 
-./gradlew.bat assembleRelease --console=plain -q
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) GRADLE=./gradlew.bat ;;
+  *) GRADLE="sh ./gradlew" ;;
+esac
+$GRADLE assembleRelease --console=plain -q
 APK=app/build/outputs/apk/release/app-release.apk
 out=$(adb_ install -r "$APK" 2>&1 | grep -m1 -E 'Success|Failure|failed' || true)
 [[ $out == *Success* ]] || { echo "error: install failed: $out" >&2; exit 1; }

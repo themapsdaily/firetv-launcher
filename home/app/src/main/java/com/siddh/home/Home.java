@@ -61,6 +61,7 @@ public final class Home extends Activity {
     private static final String NAME = "Siddharth";
     private static final int COLS = 6;
     private static final long SHELF_DELAY_MS = 140;
+    private static final long PACKAGES_SETTLE_MS = 700;
     private static final long LINE_EVERY_MS = 6000;
     private static final long AWAY_GREETING_MS = 15 * 60_000;
     /** YouTube has no artwork to show, so its shelf is the greeting. */
@@ -106,10 +107,17 @@ public final class Home extends Activity {
 
     private final Runnable updateShelf = this::updateShelf;
     private final Runnable nextLine = this::nextLine;
+    private final Runnable packagesChanged = this::packagesChanged;
     private final BroadcastReceiver packages = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            reload();
+            // An update is a removal and an addition; an install can send several changes. Wait for
+            // the last, so an updating app doesn't drop off the dock and take the focus with it.
+            boolean updating = Intent.ACTION_PACKAGE_REMOVED.equals(i.getAction())
+                    && i.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+            if (updating) return;
+            ui.removeCallbacks(packagesChanged);
+            ui.postDelayed(packagesChanged, PACKAGES_SETTLE_MS);
         }
     };
 
@@ -134,6 +142,7 @@ public final class Home extends Activity {
     @Override
     protected void onDestroy() {
         unregisterReceiver(packages);
+        ui.removeCallbacksAndMessages(null);
         worker.shutdownNow();
         gallery.release();
         super.onDestroy();
@@ -503,9 +512,27 @@ public final class Home extends Activity {
 
     // ---- apps ----
 
+    /** After an install, update or removal: rebuild only when it changed something on Home. */
+    private void packagesChanged() {
+        List<Apps.App> now = Apps.load(this);
+        boolean same = now.size() == apps.size();
+        for (int i = 0; same && i < now.size(); i++) {
+            Apps.App a = now.get(i), b = apps.get(i);
+            same = a.pkg.equals(b.pkg) && a.updated == b.updated && a.info.name.equals(b.info.name);
+        }
+        if (!same) show(now);
+    }
+
     private void reload() {
+        show(Apps.load(this));
+    }
+
+    private void show(List<Apps.App> next) {
         String keep = current();
-        apps = Apps.load(this);
+        java.util.Map<String, Apps.App> old = new java.util.HashMap<>();
+        for (Apps.App a : apps) old.put(a.pkg, a);
+        for (Apps.App a : next) a.artFrom(old.get(a.pkg));
+        apps = next;
         grid.clearTiles();
         for (int i = 0; i < apps.size(); i++) {
             Tile t = new Tile(this, apps.get(i), s);
@@ -523,6 +550,7 @@ public final class Home extends Activity {
         final List<Apps.App> load = new ArrayList<>(apps);
         worker.execute(() -> {
             for (Apps.App a : load) {
+                if (a.art != null) continue;
                 Apps.art(getPackageManager(), a);
                 ui.post(() -> artLoaded(a));
             }
@@ -696,11 +724,11 @@ public final class Home extends Activity {
         }
         final float[] fromScale = dockScale.clone(), fromShift = dockShift.clone();
         final float fromLeft = glassLeft, fromRight = glassRight;
+        final float[] sc = new float[n], sh = new float[n];
         magnifier = ValueAnimator.ofFloat(0f, 1f).setDuration(MAGNIFY_MS);
         magnifier.setInterpolator(new DecelerateInterpolator(1.6f));
         magnifier.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
-            float[] sc = new float[n], sh = new float[n];
             for (int i = 0; i < n; i++) {
                 sc[i] = fromScale[i] + (scale[i] - fromScale[i]) * f;
                 sh[i] = fromShift[i] + (shift[i] - fromShift[i]) * f;

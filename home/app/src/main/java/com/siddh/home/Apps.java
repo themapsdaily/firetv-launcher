@@ -43,6 +43,15 @@ final class Apps {
         Bitmap art;        // ART_W x ART_H, the tile
         Bitmap haze;       // a few pixels wide; stretched, it is the shelf's blurred backdrop
         int color = 0xFF2A2D38;
+        long updated;      // when the app was last installed or updated: its art is good until then
+
+        /** Takes over art already drawn for the same version of the same app. */
+        void artFrom(App old) {
+            if (old == null || old.art == null || old.updated != updated || !old.info.name.equals(info.name)) return;
+            art = old.art;
+            haze = old.haze;
+            color = old.color;
+        }
 
         App(String pkg, CharSequence label, Intent intent, ActivityInfo info) {
             this.pkg = pkg;
@@ -70,7 +79,13 @@ final class Apps {
             Intent launch = new Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
                     .setClassName(ai.packageName, ai.name);
-            found.put(ai.packageName, new App(ai.packageName, ri.loadLabel(pm), launch, ai));
+            App a = new App(ai.packageName, ri.loadLabel(pm), launch, ai);
+            try {
+                a.updated = pm.getPackageInfo(ai.packageName, 0).lastUpdateTime;
+            } catch (PackageManager.NameNotFoundException e) {
+                continue;   // uninstalled while we were looking
+            }
+            found.put(ai.packageName, a);
         }
         List<String> hidden = list(c, "hidden");
         List<App> out = new ArrayList<>();
@@ -146,6 +161,7 @@ final class Apps {
             icon.setBounds((ART_W - s) / 2, (ART_H - s) / 2, (ART_W + s) / 2, (ART_H + s) / 2);
             icon.draw(c);
         }
+        bmp.prepareToDraw();
         a.art = bmp;
         a.color = average(bmp);
         a.haze = haze(bmp);

@@ -51,7 +51,7 @@ final class Gallery extends View {
         long start, fade;
         float dx, dy;
         boolean card;           // square art: a sharp card over its own blur
-        BitmapShader shader;
+        BitmapShader shader, frostShader;
     }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -79,19 +79,23 @@ final class Gallery extends View {
 
     private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint fill = new Paint();
-    private final Paint left = new Paint(), bottom = new Paint(), top = new Paint();
+    /** The edge scrims and the spot baked into one small bitmap: one full-screen draw per frame, not four. */
+    private static final int SHADE_W = 480, SHADE_H = 270;
+    private Bitmap shade;
+    private final Paint shadePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG), rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix m = new Matrix();
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
+    private final Paint glassFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint frostPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private RectF glass;
     private float glassRadius;
     private final Path glassPath = new Path();
     private final Paint cardShadow = new Paint(Paint.ANTI_ALIAS_FLAG), cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF box = new RectF(), cardRect = new RectF();
     private final Matrix cm = new Matrix();
-    private final Paint spot = new Paint();
     private boolean spotOn;
     private float spotX, spotY, spotR, spotStrength = 1f;
     private final boolean still;
@@ -126,6 +130,7 @@ final class Gallery extends View {
 
     void setScrims(boolean on) {
         scrims = on;
+        if (getWidth() > 0) makeShade();
     }
 
     /**
@@ -138,13 +143,32 @@ final class Gallery extends View {
         spotY = y;
         spotR = radius;
         spotStrength = strength;
-        if (getWidth() > 0) makeSpot();
+        if (getWidth() > 0) makeShade();
     }
 
-    private void makeSpot() {
-        int inner = Math.round(0x8C * spotStrength) << 24, mid = Math.round(0x4D * spotStrength) << 24;
-        spot.setShader(new RadialGradient(spotX, spotY, spotR, new int[] {inner, mid, 0x00000000},
-                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+    private void makeShade() {
+        shade = null;
+        if (!scrims && !spotOn) return;
+        int w = getWidth(), h = getHeight();
+        Bitmap b = Bitmap.createBitmap(SHADE_W, SHADE_H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.scale(SHADE_W / (float) w, SHADE_H / (float) h);
+        Paint p = new Paint(Paint.DITHER_FLAG);
+        if (scrims) {
+            p.setShader(new LinearGradient(0, 0, w * 0.62f, 0, 0x99000000, 0x00000000, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(new LinearGradient(0, 0, 0, h * 0.2f, 0x59000000, 0x00000000, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(new LinearGradient(0, h * 0.5f, 0, h, 0x00000000, 0xB3000000, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+        }
+        if (spotOn) {
+            int inner = Math.round(0x8C * spotStrength) << 24, mid = Math.round(0x4D * spotStrength) << 24;
+            p.setShader(new RadialGradient(spotX, spotY, spotR, new int[] {inner, mid, 0x00000000},
+                    new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+        }
+        shade = b;
     }
 
     void setVideoMode(boolean on) {
@@ -167,12 +191,11 @@ final class Gallery extends View {
     void setGlass(RectF rect, float radius) {
         glass = rect;
         glassRadius = radius;
-        glassPath.reset();
         if (rect == null) return;
-        glassPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
         float h = rect.height();
+        // A milky lift (10% white) with a bright sheen across the top, as one gradient.
         sheen.setShader(new LinearGradient(0, rect.top, 0, rect.top + h * 0.6f,
-                0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+                0x43FFFFFF, 0x1AFFFFFF, Shader.TileMode.CLAMP));
         rim.setStrokeWidth(Math.max(1.5f, h * 0.012f));
         rim.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
                 new int[] {0xB3FFFFFF, 0x26FFFFFF, 0x59FFFFFF}, new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
@@ -185,8 +208,6 @@ final class Gallery extends View {
         if (glass == null) return;
         glass.left = left;
         glass.right = right;
-        glassPath.reset();
-        glassPath.addRoundRect(glass, glassRadius, glassRadius, Path.Direction.CW);
         invalidate();
     }
 
@@ -271,10 +292,16 @@ final class Gallery extends View {
             Slide s = new Slide();
             s.item = item;
             s.bmp = decode(item.image, w, Bitmap.Config.RGB_565);
-            if (s.bmp != null) s.frost = frost(s.bmp);
+            if (s.bmp != null) {
+                s.frost = frost(s.bmp);
+                s.frostShader = new BitmapShader(s.frost, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
             s.card = item.is(Feed.CARD) && s.bmp != null;
             if (s.card) s.shader = new BitmapShader(s.bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             if (item.logo != null) s.logo = decode(item.logo, 640, Bitmap.Config.ARGB_8888);
+            // Hand the pixels to the GPU now, so the cross-fade's first frame doesn't wait for them.
+            if (s.bmp != null) s.bmp.prepareToDraw();
+            if (s.frost != null) s.frost.prepareToDraw();
             ui.post(() -> shown(s, gen, quick));
         });
     }
@@ -369,13 +396,10 @@ final class Gallery extends View {
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
-        left.setShader(new LinearGradient(0, 0, w * 0.62f, 0, 0x99000000, 0x00000000, Shader.TileMode.CLAMP));
-        top.setShader(new LinearGradient(0, 0, 0, h * 0.2f, 0x59000000, 0x00000000, Shader.TileMode.CLAMP));
-        bottom.setShader(new LinearGradient(0, h * 0.5f, 0, h, 0x00000000, 0xB3000000, Shader.TileMode.CLAMP));
         // Clear of the status bar above (it ends near 0.11 h) and the dock below, set in from the edge.
         box.set(w * 0.56f, h * 0.17f, w * 0.86f, h * 0.66f);
         cardShadow.setShadowLayer(h * 0.05f, 0, h * 0.02f, 0xB3000000);
-        if (spotOn) makeSpot();
+        makeShade();
     }
 
     @Override
@@ -397,12 +421,10 @@ final class Gallery extends View {
             if (fallback != null) haze(c, fallback, 255, w, h);
         }
 
-        if (scrims) {
-            c.drawRect(0, 0, w, h, left);
-            c.drawRect(0, 0, w, h, top);
-            c.drawRect(0, 0, w, h, bottom);
+        if (shade != null) {
+            dst.set(0, 0, w, h);
+            c.drawBitmap(shade, null, dst, shadePaint);
         }
-        if (spotOn) c.drawRect(0, 0, w, h, spot);
         if (dim > 0f) {
             fill.setColor(base);
             fill.setAlpha((int) (225 * dim));
@@ -448,28 +470,40 @@ final class Gallery extends View {
         int ga = (int) (255 * glassAlpha);
         shadow.setAlpha(ga);
         c.drawRoundRect(glass, glassRadius, glassRadius, shadow);
-        c.save();
-        c.clipPath(glassPath);
-        fill.setColor(base);
-        fill.setAlpha(ga);
-        c.drawRect(glass, fill);
-        if (cur != null) {
-            if (prev != null) picture(c, prev, prev.frost, glassAlpha, now, w, h);
-            picture(c, cur, cur.frost, curAlpha * glassAlpha, now, w, h);
-        } else if (fallback != null) {
-            haze(c, fallback, ga, w, h);
+        // Rounded rects with the frost as their shader: no clip path to cut on every frame.
+        boolean covered = cur != null && curAlpha * glassAlpha >= 1f;
+        if (!covered) {
+            glassFill.setColor(base);
+            glassFill.setAlpha(ga);
+            c.drawRoundRect(glass, glassRadius, glassRadius, glassFill);
         }
-        // A milky lift, a bright sheen across the top, then the light rim: liquid glass.
-        fill.setColor(0xFFFFFFFF);
-        fill.setAlpha((int) (26 * glassAlpha));
-        c.drawRect(glass, fill);
+        if (cur != null) {
+            if (prev != null) frosted(c, prev, glassAlpha, now, w, h);
+            frosted(c, cur, curAlpha * glassAlpha, now, w, h);
+        } else if (fallback != null) {
+            c.save();
+            glassPath.reset();
+            glassPath.addRoundRect(glass, glassRadius, glassRadius, Path.Direction.CW);
+            c.clipPath(glassPath);
+            haze(c, fallback, ga, w, h);
+            c.restore();
+        }
         sheen.setAlpha(ga);
-        c.drawRect(glass, sheen);
-        c.restore();
+        c.drawRoundRect(glass, glassRadius, glassRadius, sheen);
         rim.setAlpha(ga);
         float in = rim.getStrokeWidth() / 2f;
         c.drawRoundRect(glass.left + in, glass.top + in, glass.right - in, glass.bottom - in,
                 glassRadius, glassRadius, rim);
+    }
+
+    /** The glass, filled with a slide's frost under exactly that slide's transform. */
+    private void frosted(Canvas c, Slide s, float alpha, long now, int w, int h) {
+        if (s.frostShader == null || alpha <= 0f) return;
+        place(s, s.frost, now, w, h);
+        s.frostShader.setLocalMatrix(m);
+        frostPaint.setShader(s.frostShader);
+        frostPaint.setAlpha((int) (255 * alpha));
+        c.drawRoundRect(glass, glassRadius, glassRadius, frostPaint);
     }
 
     /** A full-bleed picture, or for card slides its blur with the sharp card floating on the right. */
@@ -499,14 +533,19 @@ final class Gallery extends View {
     /** Draws {@code b} (the slide's picture or its frost) with the slide's zoom and pan at {@code now}. */
     private void picture(Canvas c, Slide s, Bitmap b, float alpha, long now, int w, int h) {
         if (b == null || alpha <= 0f) return;
+        place(s, b, now, w, h);
+        bmp.setAlpha((int) (255 * alpha));
+        c.drawBitmap(b, m, bmp);
+    }
+
+    /** Sets {@link #m} to where {@code b} (the slide's picture or its frost) sits at {@code now}. */
+    private void place(Slide s, Bitmap b, long now, int w, int h) {
         float t = still ? 0.5f : Math.min(1f, Math.max(0f, (now - s.start) / (float) (slideMs + s.fade)));
         float bw = s.bmp.getWidth(), bh = s.bmp.getHeight();
         float scale = Math.max(w / bw, h / bh) * (zoomFrom + zoomBy * t);
         float px = (t - 0.5f) * s.dx * w * 0.03f, py = (t - 0.5f) * s.dy * h * 0.02f;
         m.setScale(scale * bw / b.getWidth(), scale * bh / b.getHeight());
         m.postTranslate((w - bw * scale) / 2f + px, (h - bh * scale) / 2f + py);
-        bmp.setAlpha((int) (255 * alpha));
-        c.drawBitmap(b, m, bmp);
     }
 
     private void haze(Canvas c, Bitmap b, int alpha, int w, int h) {

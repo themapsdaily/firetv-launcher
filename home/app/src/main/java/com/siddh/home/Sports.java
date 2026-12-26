@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
  *
  * - Cricket: ESPN's cricket scorepanel. Unofficial and community-documented, no published limits.
  * - WTA tennis: ESPN's WTA scoreboard. Same caveats.
- * - F1: Jolpica (calendar, recent results). Past rounds never change, so it is asked once a day.
+ * - F1: {@link Season} (calendar) and Jolpica (recent results). Past rounds never change, so it is asked once a day.
  *   While a session runs, ESPN's F1 scoreboard gives the running order.
  *
  * Fixtures and results are fetched once a day; live scores only while a followed match is on
@@ -609,18 +609,14 @@ final class Sports {
     }
 
     /**
-     * The rest of this season's calendar, and next season's once Jolpica publishes it: every
+     * The rest of this season's calendar, and next season's ({@link Season}): every
      * session for weekends within {@link #F1_SESSIONS_MS}, the race alone after that. Then Max's
      * last race result. Null on failure.
      */
     private static List<Fixture> f1(long now) {
         List<Fixture> out = new ArrayList<>();
         try {
-            JSONArray races = f1Season("current");
-            if (races.length() > 0) {
-                JSONArray next = f1Season(String.valueOf(Integer.parseInt(races.getJSONObject(0).optString("season")) + 1));
-                for (int i = 0; i < next.length(); i++) races.put(next.getJSONObject(i));
-            }
+            JSONArray races = Season.races();
             for (int i = 0; i < races.length(); i++) {
                 JSONObject r = races.getJSONObject(i);
                 long race = utc(r.optString("date") + "T" + r.optString("time", "12:00:00Z"));
@@ -653,12 +649,6 @@ final class Sports {
             Log.w(TAG, "f1: " + e.getMessage());
             return null;
         }
-    }
-
-    /** One season's races; empty if Jolpica has none yet. */
-    private static JSONArray f1Season(String season) throws IOException, JSONException {
-        return new JSONObject(Net.get(JOLPICA + season + ".json?limit=40", null))
-                .getJSONObject("MRData").getJSONObject("RaceTable").getJSONArray("Races");
     }
 
     /** The winners of this season's last {@link #F1_RESULTS} races, the latest with its podium. */

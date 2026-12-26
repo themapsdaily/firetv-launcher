@@ -246,6 +246,11 @@ public final class Home extends Activity {
         sp.apply();
         String n = i.getStringExtra("name"), key = i.getStringExtra("tmdb"), city = i.getStringExtra("city");
         if (!TextUtils.isEmpty(n)) Apps.prefs(this).edit().putString("name", n.trim()).apply();
+        String client = i.getStringExtra("gw_client"), refresh = i.getStringExtra("gw_refresh");
+        if (!TextUtils.isEmpty(client) && !TextUtils.isEmpty(refresh)) {
+            GoodWatch.connect(this, client, refresh);
+            Feed.invalidate(this);
+        }
         if (i.getBooleanExtra("refresh", false)) {
             Feed.invalidate(this);
             worker.execute(() -> Sports.invalidate(this));
@@ -965,6 +970,8 @@ public final class Home extends Activity {
         // carry information: Continue watching, F1 times, the artist under an album.
         boolean showOver = item != null && item.is(Feed.OVERLINE) && Feed.has(item.overline);
         overline.setText(showOver ? item.overline : "");
+        // The reason for a pick stays small; "Continue watching" and the like keep their size.
+        overline.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(showOver && item.overline.startsWith("Because") ? 22 : 28));
         overline.setVisibility(showOver ? View.VISIBLE : View.GONE);
         String name = item == null ? "" : item.title;
         logo.setImageBitmap(logoArt);
@@ -977,7 +984,7 @@ public final class Home extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(name.length() > 20 ? 76 : 104));
         title.setVisibility(logoArt == null && Feed.has(name) ? View.VISIBLE : View.GONE);
         String caption = item != null && item.is(Feed.CAPTION) ? item.caption : "";
-        detail.setText(caption.replace(Feed.LINE, "\n"));
+        detail.setText(Marks.with(this, caption.replace(Feed.LINE, "\n"), px(32)));
         detail.setVisibility(Feed.has(caption) ? View.VISIBLE : View.GONE);
         showDots();
         if (!greeting && row() == 0) {

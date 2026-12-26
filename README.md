@@ -29,7 +29,8 @@ Your taste (shows, keywords, top music) lives in `home/app/src/main/java/com/sid
 - Outfit font: SIL Open Font License, see `home/FONT-LICENSE-OFL.txt`.
 - Sport pictures and medals: Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT), see `home/ICONS-LICENSE-MIT.txt`.
 - Flags: [flag-icons](https://github.com/lipis/flag-icons) (MIT), see `home/FLAGS-LICENSE-MIT.txt`.
-- Data: ESPN, TMDB, Apple Marketing Tools RSS, Jolpica F1, Wikimedia Commons, Open-Meteo.
+- IMDb and Rotten Tomatoes marks: Wikimedia Commons (public domain; trademarks of their owners).
+- Data: GoodWatch, ESPN, TMDB, Apple Marketing Tools RSS, Jolpica F1, Wikimedia Commons, Open-Meteo.
 
 ## License
 

@@ -25,6 +25,34 @@ final class Net {
         }
     }
 
+    /** Posts {@code body}; a refusal's text is in the exception. */
+    static String post(String url, String body, String type, String bearer) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(40000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("User-Agent", "HomeLauncher/0.3 (personal Fire TV launcher; Android)");
+            c.setRequestProperty("Accept", "application/json, text/event-stream");
+            c.setRequestProperty("Content-Type", type);
+            if (bearer != null) c.setRequestProperty("Authorization", "Bearer " + bearer);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            int code = c.getResponseCode();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = code / 100 == 2 ? c.getInputStream() : c.getErrorStream()) {
+                if (in != null) copy(in, out);
+            }
+            String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            if (code / 100 != 2) throw new IOException("HTTP " + code + " for " + url + ": " + text.substring(0, Math.min(200, text.length())));
+            return text;
+        } finally {
+            c.disconnect();
+        }
+    }
+
     /** Downloads to a temp file, then renames, so a cut connection never leaves half an image. */
     static boolean download(String url, File dst) {
         File tmp = new File(dst.getPath() + ".part");

@@ -87,6 +87,11 @@ for d in art/*/; do
   for f in "$d"*; do [[ -f $f ]] && adb_ push "$f" "$SHELF/$p/$(basename "$f")" >/dev/null; done
   echo "art: $p ($(ls "$d" | wc -l) pictures)"
 done
+# Watched titles (taste/seen.py), kept off the shelves.
+if [[ -f ../taste/seen.txt ]]; then
+  adb_ push ../taste/seen.txt /sdcard/Android/data/$PKG/files/seen.txt >/dev/null
+  echo "seen list: $(wc -l < ../taste/seen.txt) titles"
+fi
 # Screensaver: remember Amazon's first, so --undo can put it back.
 sh_ "[ -f $BEFORE ] || { settings get secure screensaver_components; settings get secure screensaver_enabled; } > $BEFORE"
 sh_ settings put secure screensaver_components "$DREAM" >/dev/null
@@ -96,6 +101,13 @@ sleep 2
 # The service is listed by its label, "Home button".
 if sh_ dumpsys accessibility | grep -q "label=Home button"; then echo "home guard: bound"; else echo "warning: home guard not bound yet" >&2; fi
 KEY=$(grep -m1 '^API_KEY=' ../.env 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)
-sh_ am start -W -n $PKG/.Home --ez refresh true --es city "$CITY" ${KEY:+--es tmdb "$KEY"} >/dev/null
+# GoodWatch sign-in (taste/goodwatch_auth.py), handed over once: the token changes on every use, so the PC's copy goes.
+GW=../taste/goodwatch-token.json GWC= GWR=
+if [[ -f $GW ]]; then
+  GWC=$(sed -n 's/.*"client_id": *"\([^"]*\)".*/\1/p' "$GW")
+  GWR=$(sed -n 's/.*"refresh_token": *"\([^"]*\)".*/\1/p' "$GW")
+fi
+sh_ am start -W -n $PKG/.Home --ez refresh true --es city "$CITY" ${KEY:+--es tmdb "$KEY"} ${GWR:+--es gw_client "$GWC" --es gw_refresh "$GWR"} >/dev/null
+if [[ -n $GWR ]]; then rm -f "$GW"; echo "goodwatch: sign-in handed to the TV"; fi
 [[ -n $KEY ]] && echo "tmdb key: passed" || echo "note: no API_KEY in ../.env; trending pictures stay off"
 printf 'front window: %s\n' "$(sh_ dumpsys window | grep -m1 mCurrentFocus | sed 's/.* u0 //; s/}$//')"

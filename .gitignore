@@ -19,6 +19,9 @@ home/app/src/main/assets/avatar.jpg
 taste/*.csv
 taste/resolved.tsv
 taste/cache.json
+taste/seen.txt
+taste/goodwatch-import.zip
+taste/goodwatch-token.json
 taste/run.log
 taste/request_token.txt
 taste/*.log

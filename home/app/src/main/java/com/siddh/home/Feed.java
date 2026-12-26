@@ -30,9 +30,10 @@ import java.util.concurrent.Executors;
  * Pictures and weather, fetched in the background and cached under files/, so the home screen and
  * the screensaver only ever read local files.
  *
- * - Streaming apps: titles picked for the owner's taste ({@link Taste}), trending first (TMDB
- *   backdrop and title logo).
- * - FanCode: the next Formula 1 races with session times (Jolpica schedule, TheSportsDB and
+ * - Streaming apps: unseen titles GoodWatch ranks for the owner ({@link GoodWatch}), with their
+ *   IMDb and Rotten Tomatoes scores; TMDB adds the title logo. Without GoodWatch, titles picked
+ *   from TMDB for the owner's taste ({@link Taste}), trending first.
+ * - FanCode: the next Formula 1 races with session times ({@link Season}, TheSportsDB and
  *   Wikipedia pictures).
  * - Spotify: this week's top albums and podcasts in India (Apple's public charts).
  * - Every app, and the screensaver: Commons featured photos picked for the owner's taste, as a
@@ -62,6 +63,9 @@ final class Feed {
             {"com.onemainstream.sonyliv.android", "sonyliv"},
             {"com.apple.atve.amazon.appletv", "appletv"},
     };
+
+    /** The same services' ids on GoodWatch, for India (Prime Video goes by two). */
+    private static final int[][] GOODWATCH = {{8}, {9, 119}, {2336}, {237}, {350}};
 
     /** Flags on an item: show the overline, show the caption, show the picture as a card. */
     static final String OVERLINE = "overline", CAPTION = "caption", CARD = "card";
@@ -234,6 +238,7 @@ final class Feed {
                 TimeZone zone = TimeZone.getDefault();
                 if (now - p.getLong("images.at", 0) > IMAGES_EVERY_MS
                         || !Rotation.day(now, zone).equals(Rotation.day(p.getLong("images.at", 0), zone))) {
+                    loadSeen(c);
                     boolean ok = fetchPool(c);
                     ok &= fetchServices(c);
                     if (Apps.installed(c, FANCODE)) fetchF1(c);
@@ -499,6 +504,14 @@ final class Feed {
 
     private static boolean fetchServices(Context c) {
         String key = Apps.prefs(c).getString("tmdb", "");
+        if (GoodWatch.connected(c)) {
+            try {
+                fetchGoodWatch(c, key);
+                return true;
+            } catch (IOException | JSONException e) {
+                Log.w(TAG, "goodwatch, so TMDB instead: " + e.getMessage());
+            }
+        }
         if (key.isEmpty()) return true;     // nothing to do without a key; the pool covers every app
         try {
             JSONArray providers = new JSONObject(tmdb(key, "/watch/providers/tv?watch_region=IN&language=en-US"))
@@ -506,30 +519,176 @@ final class Feed {
             java.util.Map<String, Double> trend = trending(key);
             java.util.Map<Integer, List<String>> wanted = watchlist(key);
             java.util.Map<Integer, List<JSONObject>> loved = loved(key);
-            java.util.Set<String> taken = new java.util.HashSet<>();    // each title on one shelf only
-            // Yesterday's picks rest today: counted as taken, so no shelf shows them.
-            SharedPreferences p = Apps.prefs(c);
             String today = Rotation.day(System.currentTimeMillis(), TimeZone.getDefault());
-            String day = p.getString("shelf.day", "");
-            java.util.Set<String> ids = new java.util.HashSet<>(p.getStringSet("shelf.ids", Collections.<String>emptySet()));
-            java.util.Set<String> resting = Rotation.resting(today, day, ids, p.getString("shelf.prev.day", ""),
-                    new java.util.HashSet<>(p.getStringSet("shelf.prev.ids", Collections.<String>emptySet())));
-            taken.addAll(resting);
+            // Each title on one shelf only. Yesterday's picks rest today: counted as taken, so no shelf shows them.
+            java.util.Set<String> resting = resting(c, today), taken = new java.util.HashSet<>(resting);
             for (String[] s : SERVICES) {
                 if (!Apps.installed(c, s[0])) continue;
                 for (int id : providerIds(providers, s[1])) {
                     if (fetchService(c, key, s[0], id, trend, wanted, loved, taken, today)) break;
                 }
             }
-            java.util.Set<String> shown = new java.util.HashSet<>(taken);
-            shown.removeAll(resting);
-            SharedPreferences.Editor e = p.edit();
-            if (!today.equals(day)) e.putString("shelf.prev.day", day).putStringSet("shelf.prev.ids", ids);
-            e.putString("shelf.day", today).putStringSet("shelf.ids", shown).apply();
+            remember(c, today, taken, resting);
             return true;
         } catch (IOException | JSONException e) {
             Log.w(TAG, "tmdb: " + e.getMessage());
             return false;
+        }
+    }
+
+    /** The titles resting today, "tv:id"/"movie:id" ({@link Rotation#resting}). */
+    private static java.util.Set<String> resting(Context c, String today) {
+        SharedPreferences p = Apps.prefs(c);
+        return Rotation.resting(today, p.getString("shelf.day", ""),
+                new java.util.HashSet<>(p.getStringSet("shelf.ids", Collections.<String>emptySet())),
+                p.getString("shelf.prev.day", ""),
+                new java.util.HashSet<>(p.getStringSet("shelf.prev.ids", Collections.<String>emptySet())));
+    }
+
+    /** Keeps what the shelves show today, so it can rest tomorrow. */
+    private static void remember(Context c, String today, java.util.Set<String> taken, java.util.Set<String> resting) {
+        SharedPreferences p = Apps.prefs(c);
+        java.util.Set<String> shown = new java.util.HashSet<>(taken);
+        shown.removeAll(resting);
+        String day = p.getString("shelf.day", "");
+        SharedPreferences.Editor e = p.edit();
+        if (!today.equals(day)) {
+            e.putString("shelf.prev.day", day).putStringSet("shelf.prev.ids",
+                    new java.util.HashSet<>(p.getStringSet("shelf.ids", Collections.<String>emptySet())));
+        }
+        e.putString("shelf.day", today).putStringSet("shelf.ids", shown).apply();
+    }
+
+    // ---- streaming services (GoodWatch) ----
+
+    /**
+     * Five titles per streaming app from GoodWatch, none of them seen: its picks for the owner among
+     * films, series and recent Indian titles, and whatever on the watchlist streams there. Ranked by
+     * taste match, score, GoodWatch's own order and the day's nudge; watchlist titles lead, then
+     * titles close to one the owner loved ({@link #becauseLoved}), at most three to a shelf.
+     */
+    private static void fetchGoodWatch(Context c, String key) throws IOException, JSONException {
+        String today = Rotation.day(System.currentTimeMillis(), TimeZone.getDefault());
+        java.util.Set<String> resting = resting(c, today), taken = new java.util.HashSet<>(resting);
+        java.util.Map<Integer, JSONArray> because = becauseLoved(c, key, today);
+        int shelves = 0;
+        for (int s = 0; s < SERVICES.length; s++) {
+            String pkg = SERVICES[s][0];
+            if (!Apps.installed(c, pkg)) continue;
+            java.util.Map<String, JSONObject> cand = new java.util.LinkedHashMap<>();
+            goodWatch(cand, GoodWatch.discover(c, GOODWATCH[s], new JSONObject().put("wishlist", "only")), 1.5, today, taken);
+            for (int id : GOODWATCH[s]) if (because.containsKey(id)) goodWatch(cand, because.get(id), 0, today, taken);
+            goodWatch(cand, GoodWatch.discover(c, GOODWATCH[s], new JSONObject().put("type", "movie")), 0, today, taken);
+            goodWatch(cand, GoodWatch.discover(c, GOODWATCH[s], new JSONObject().put("type", "show")), 0, today, taken);
+            goodWatch(cand, GoodWatch.discover(c, GOODWATCH[s], new JSONObject().put("released", "recent")
+                    .put("production_countries", new JSONArray().put("IN"))), 0.2, today, taken);
+            List<JSONObject> ranked = new ArrayList<>(cand.values());
+            Collections.sort(ranked, (a, b) -> Double.compare(b.optDouble("_score"), a.optDouble("_score")));
+            List<JSONObject> picks = new ArrayList<>();
+            int alike = 0;
+            for (JSONObject m : ranked) {
+                int n = picks.size();
+                if (n == PER_APP) break;
+                if (m.has("_because") && alike == 3) continue;
+                String kind = m.getString("_kind");
+                if (n >= 2 && kind.equals(picks.get(n - 1).getString("_kind"))
+                        && kind.equals(picks.get(n - 2).getString("_kind"))) continue;
+                if (m.has("_because")) alike++;
+                picks.add(m);
+            }
+            if (picks.size() < 3) continue;     // too thin to replace what is there
+            File tmp = fresh(dir(c, pkg + ".new"));
+            int n = 0;
+            for (JSONObject m : picks) {
+                if (!Net.download(m.getString("backdrop_url").replace("/w780/", "/w1280/"), new File(tmp, n + ".jpg"))) continue;
+                String kind = m.getString("_kind");
+                int id = Integer.parseInt(m.getString("id").split(":")[1]);
+                JSONObject t = GoodWatch.title(c, m.getString("id"));
+                JSONArray genres = t.optJSONArray("genres");
+                String facts = facts(m.optString("year"), genres == null ? "" : genres.optString(0), "tv".equals(kind) ? 0 : m.optInt("runtime_minutes"), 0);
+                if (!key.isEmpty()) {
+                    String[] about = about(key, kind, id);
+                    if (about[0] != null) Net.download(TMDB_IMG + "w500" + about[0], new File(tmp, n + ".png"));
+                    if (has(about[1])) facts = about[1];
+                }
+                String scores = GoodWatch.scores(t), why = m.optString("_why");
+                String caption = has(scores) && has(facts) ? scores + LINE + facts : scores + facts;
+                write(tmp, n, m.getString("name"), why, caption,
+                        (why.isEmpty() ? "" : OVERLINE) + (caption.isEmpty() ? "" : "," + CAPTION));
+                taken.add(kind + ":" + id);
+                n++;
+            }
+            if (n == 0) continue;
+            swap(tmp, dir(c, pkg));
+            shelves++;
+        }
+        remember(c, today, taken, resting);
+        Log.w(TAG, "goodwatch: " + shelves + " shelves");
+    }
+
+    /** Loved titles that lead to suggestions each day, and how many close titles each is asked for. */
+    private static final int LOVED_A_DAY = 8, CLOSE = 12;
+
+    /**
+     * Titles close to ones the owner rated 8, 9 or 10, by the service that streams them in India
+     * (from TMDB, which also tells anime apart). Eight loved titles take turns each day; a 10 comes
+     * up more often than a 9, a 9 than an 8, and its suggestions rank higher. Empty on failure.
+     */
+    private static java.util.Map<Integer, JSONArray> becauseLoved(Context c, String key, String today) {
+        java.util.Map<Integer, JSONArray> out = new java.util.HashMap<>();
+        if (key.isEmpty()) return out;
+        try {
+            List<JSONObject> loved = GoodWatch.loved(c);
+            // Weighted draw without repeats, fixed for the day.
+            for (JSONObject m : loved) {
+                m.put("_draw", Math.pow(Rotation.nudge(today, "loved " + m.getString("id")), 1 / GoodWatch.weight(m.getDouble("score"))));
+            }
+            Collections.sort(loved, (a, b) -> Double.compare(b.optDouble("_draw"), a.optDouble("_draw")));
+            java.util.Set<String> had = new java.util.HashSet<>();
+            for (JSONObject from : loved.subList(0, Math.min(LOVED_A_DAY, loved.size()))) {
+                JSONArray close = GoodWatch.similar(c, from.getString("id"), CLOSE);
+                for (int i = 0; i < close.length(); i++) {
+                    JSONObject m = close.getJSONObject(i);
+                    if (m.optDouble("goodwatch_score", 0) < 65 || !had.add(m.getString("id"))) continue;
+                    JSONObject t = new JSONObject(tmdb(key, "/" + m.getString("id").replace("show:", "tv/").replace("movie:", "movie/")
+                            + "?language=en-US&append_to_response=watch/providers"));
+                    if ("ja".equals(t.optString("original_language"))) {
+                        boolean drawn = false;
+                        JSONArray genres = t.optJSONArray("genres");
+                        for (int g = 0; genres != null && g < genres.length(); g++) drawn |= genres.getJSONObject(g).optInt("id") == 16;
+                        if (drawn) continue;
+                    }
+                    JSONObject in = t.getJSONObject("watch/providers").getJSONObject("results").optJSONObject("IN");
+                    JSONArray flat = in == null ? null : in.optJSONArray("flatrate");
+                    m.put("_because", "Because you loved " + from.getString("name"))
+                            .put("_bonus", 0.25 * (from.getDouble("score") - 7));
+                    for (int k = 0; flat != null && k < flat.length(); k++) {
+                        int p = flat.getJSONObject(k).getInt("provider_id");
+                        if (!out.containsKey(p)) out.put(p, new JSONArray());
+                        out.get(p).put(m);
+                    }
+                }
+            }
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "because you loved: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /** Adds one list's titles to {@code cand}, scored; a title already there keeps its place. */
+    private static void goodWatch(java.util.Map<String, JSONObject> cand, JSONArray items, double bonus, String today,
+            java.util.Set<String> taken) throws JSONException {
+        boolean wanted = bonus > 1;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject m = items.getJSONObject(i);
+            String[] id = m.getString("id").split(":");
+            String kind = "show".equals(id[0]) ? "tv" : "movie", k = kind + ":" + id[1];
+            if (cand.containsKey(k) || taken.contains(k) || m.isNull("backdrop_url")) continue;
+            // A watched title on the watchlist is one to watch again.
+            if (!wanted && (seen(kind, Integer.parseInt(id[1])) || m.optDouble("goodwatch_score", 0) < 65)) continue;
+            double score = 2.0 * (m.optDouble("match", 60) - 50) / 50 + (m.optDouble("goodwatch_score", 65) - 65) / 35
+                    + 0.8 * (1 - Math.min(i, 20) / 20.0) + 1.0 * Rotation.nudge(today, k) + bonus + m.optDouble("_bonus", 0);
+            cand.put(k, m.put("_kind", kind).put("_score", score).put("_why", wanted ? "On your watchlist" : m.optString("_because")));
         }
     }
 
@@ -680,6 +839,7 @@ final class Feed {
     private static java.util.Map<Integer, List<String>> watchlist(String key) {
         java.util.Map<Integer, List<String>> out = new java.util.HashMap<>();
         for (int id : Taste.WANT_MOVIE) {
+            if (seen("movie", id)) continue;
             try {
                 JSONObject in = new JSONObject(tmdb(key, "/movie/" + id + "/watch/providers"))
                         .getJSONObject("results").optJSONObject("IN");
@@ -740,7 +900,33 @@ final class Feed {
 
     private static boolean seen(String kind, int id) {
         for (int s : "tv".equals(kind) ? Taste.SEEN_TV : Taste.SEEN_MOVIE) if (s == id) return true;
-        return false;
+        return marked.contains(kind + ":" + id);
+    }
+
+    /** Titles in the pushed seen list, as "tv:id"/"movie:id". */
+    private static volatile java.util.Set<String> marked = Collections.emptySet();
+
+    /**
+     * Reads the owner's seen list: taste/seen.txt, which taste/seen.py writes and install.sh pushes
+     * to the app's external files. One "movie:155" or "tv:1434" per line, anything after it ignored.
+     */
+    private static void loadSeen(Context c) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        File f = new File(c.getExternalFilesDir(null), "seen.txt");
+        if (f.exists()) {
+            try (java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    String k = line.trim().split("\\s+")[0];
+                    if (k.matches("(tv|movie):\\d+")) out.add(k);
+                }
+            } catch (IOException e) {
+                Log.w(TAG, "seen: " + e.getMessage());
+                return;
+            }
+        }
+        marked = out;
+        Log.i(TAG, "seen list: " + out.size() + " titles");
     }
 
     private static boolean has(JSONArray a, int v) {
@@ -785,14 +971,14 @@ final class Feed {
         return new String[] {logo, facts};
     }
 
-    /** "2024, science fiction, 2 h 46 min" or "2019, drama, 3 seasons", leaving out what is unknown. */
+    /** "2024, Science Fiction, 2h 46m" or "2019, Drama, 3 Seasons", leaving out what is unknown. */
     static String facts(String date, String genre, int minutes, int seasons) {
         List<String> out = new ArrayList<>();
         if (date.length() >= 4) out.add(date.substring(0, 4));
-        if (!genre.isEmpty()) out.add(genre.replace("Sci-Fi & Fantasy", "sci-fi and fantasy").replace(" & ", " and ").toLowerCase(Locale.US));
-        if (seasons > 0) out.add(seasons + (seasons == 1 ? " season" : " seasons"));
-        else if (minutes >= 60) out.add(minutes / 60 + " h" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " min"));
-        else if (minutes > 0) out.add(minutes + " min");
+        if (!genre.isEmpty()) out.add(genre);
+        if (seasons > 0) out.add(seasons + (seasons == 1 ? " Season" : " Seasons"));
+        else if (minutes >= 60) out.add(minutes / 60 + "h" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + "m"));
+        else if (minutes > 0) out.add(minutes + "m");
         StringBuilder line = new StringBuilder();
         for (String s : out) line.append(line.length() > 0 ? ", " : "").append(s);
         return line.toString();
@@ -818,8 +1004,7 @@ final class Feed {
             return;
         }
         try {
-            JSONArray races = new JSONObject(Net.get("https://api.jolpi.ca/ergast/f1/current.json?limit=40", null))
-                    .getJSONObject("MRData").getJSONObject("RaceTable").getJSONArray("Races");
+            JSONArray races = Season.races();
             long now = System.currentTimeMillis();
             for (int i = 0; i < races.length(); i++) {
                 JSONObject r = races.getJSONObject(i);
@@ -834,6 +1019,7 @@ final class Feed {
                 }
                 return;
             }
+            delete(dir(c, FANCODE));   // no race known: the photo pool, not a race long over
         } catch (IOException | JSONException e) {
             Log.w(TAG, "f1: " + e.getMessage());
         }

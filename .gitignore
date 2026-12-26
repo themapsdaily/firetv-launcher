@@ -26,3 +26,6 @@ taste/run.log
 taste/request_token.txt
 taste/*.log
 __pycache__/
+
+# Samsung TV pairing token.
+samsung/.token

@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The sports the owner follows ({@link Taste#CRICKET}, {@link Taste#TENNIS}, and F1):
@@ -33,6 +35,7 @@ import java.util.TimeZone;
  * - Cricket: ESPN's cricket scorepanel. Unofficial and community-documented, no published limits.
  * - WTA tennis: ESPN's WTA scoreboard. Same caveats.
  * - F1: Jolpica (calendar, recent results). Past rounds never change, so it is asked once a day.
+ *   While a session runs, ESPN's F1 scoreboard gives the running order.
  *
  * Fixtures and results are fetched once a day; live scores only while a followed match is on
  * ({@link #pollable}). Everything is cached in files/sports.json, so screens only read local data,
@@ -61,6 +64,13 @@ final class Sports {
     private static final long LEAD_MS = 10 * Countdown.MINUTE;
     /** ...and ends this long after its start, unless the feed still says it is on. */
     private static final long CRICKET_DAY_MS = 10 * HOUR, TENNIS_MATCH_MS = 5 * HOUR;
+    /** How often each live feed is asked. */
+    private static final long CRICKET_EVERY_MS = 45_000, TENNIS_EVERY_MS = 60_000, F1_EVERY_MS = 60_000,
+            STUMPS_EVERY_MS = 15 * Countdown.MINUTE;
+    /** The longest match: a Test. */
+    private static final long MATCH_MS = 6 * DAY;
+    /** A result, or the score at stumps, stays on the chip this long. */
+    private static final long LINGER_MS = 20 * Countdown.MINUTE;
     /** Jolpica's session keys, in weekend order; the race is the race itself. */
     private static final String[] SESSIONS = {"FirstPractice", "SecondPractice", "ThirdPractice",
             "SprintQualifying", "Sprint", "Qualifying", "Race"};
@@ -84,7 +94,28 @@ final class Sports {
         String session = "";
         /** "a", "b" or empty: who won, where the feed says. */
         String won = "";
+        /** Cricket: every innings so far ({@link Innings#pack}), and "Test", "ODI", "T20" as ESPN types it. */
+        String innings = "", format = "";
+        /** Cricket: ESPN's status ("Live", "Stumps", "Tea", "Rain"), and "Day 3" in a Test. */
+        String phase = "", day = "";
+        /** Each side's badge ({@link Flags#badge}): a flag, or an F1 winner's number. Empty for none. */
+        String flagA = "", flagB = "";
+        /** F1: a running session's first three ("f1:3:red_bull|VER;..."), and "Lap 31". */
+        String top = "", lap = "";
+        /** F1's latest result: every driver, "Verstappen|VER|3|red_bull;...", for naming a live order. */
+        String drivers = "";
         long start;
+        /** When a live match was seen to finish or stop for the day; 0 if it never was. */
+        long rested;
+
+        boolean test() {
+            return "Test".equals(format);
+        }
+
+        /** Over for the day: nothing changes until play resumes. */
+        boolean stumps() {
+            return live() && "Stumps".equalsIgnoreCase(phase);
+        }
 
         boolean live() {
             return "in".equals(state);
@@ -94,9 +125,20 @@ final class Sports {
             return "post".equals(state);
         }
 
-        /** What the pill shows; when it differs between polls the pill comes back to full strength. */
+        /** Everything a poll can change; the cache is saved when it differs. */
         String change() {
-            return scoreA + "|" + scoreB + "|" + state + "|" + note;
+            return scoreA + "|" + scoreB + "|" + state + "|" + note + "|" + innings + "|" + phase + "|" + day + "|" + top + "|" + lap;
+        }
+
+        /**
+         * What is worth opening the score chip for: a wicket, a new innings, a break in play, a set,
+         * the result. Runs alone change the small line without a fuss.
+         */
+        String moment() {
+            StringBuilder out = new StringBuilder(id).append(state).append(phase);
+            if (TENNIS.equals(sport)) return out.append(scoreA.split(" ").length).toString();
+            for (Innings i : Innings.parse(innings)) out.append('|').append(i.wickets);
+            return out.toString();
         }
 
         /** Tennis set scores from a's side, "6-4 3-2". */
@@ -114,7 +156,10 @@ final class Sports {
             return new JSONObject().put("id", id).put("sport", sport).put("event", event).put("stage", stage).put("venue", venue).put("round", round).put("podium", podium)
                     .put("a", a).put("b", b).put("aShort", aShort).put("bShort", bShort)
                     .put("scoreA", scoreA).put("scoreB", scoreB).put("note", note).put("state", state)
-                    .put("session", session).put("won", won).put("start", start);
+                    .put("session", session).put("won", won).put("start", start)
+                    .put("innings", innings).put("format", format).put("phase", phase).put("day", day)
+                    .put("flagA", flagA).put("flagB", flagB).put("top", top).put("lap", lap).put("drivers", drivers)
+                    .put("rested", rested);
         }
 
         static Fixture of(JSONObject j) {
@@ -137,6 +182,16 @@ final class Sports {
             f.session = j.optString("session");
             f.won = j.optString("won");
             f.start = j.optLong("start");
+            f.innings = j.optString("innings");
+            f.format = j.optString("format");
+            f.phase = j.optString("phase");
+            f.day = j.optString("day");
+            f.flagA = j.optString("flagA");
+            f.flagB = j.optString("flagB");
+            f.top = j.optString("top");
+            f.lap = j.optString("lap");
+            f.drivers = j.optString("drivers");
+            f.rested = j.optLong("rested");
             return f;
         }
     }
@@ -185,47 +240,74 @@ final class Sports {
         return now - d.at > DAY;
     }
 
-    /** Sports that need live polling now: a followed match is on, or starts within {@link #LEAD_MS}. */
-    static List<String> pollable(Data d, long now) {
-        List<String> out = new ArrayList<>();
+    /**
+     * Sports that need live polling now, and how often: a followed match is on, or starts within
+     * {@link #LEAD_MS}. At stumps only now and then, to notice when play resumes.
+     */
+    static Map<String, Long> pollable(Data d, long now) {
+        Map<String, Long> out = new HashMap<>();
         for (Fixture f : d.fixtures) {
-            if (F1.equals(f.sport) || f.done() || out.contains(f.sport) || resting(f)) continue;
-            long span = CRICKET.equals(f.sport) ? CRICKET_DAY_MS : TENNIS_MATCH_MS;
-            boolean window = now >= f.start - LEAD_MS && now < f.start + span;
-            // A Test runs five days: keep polling while the feed says it is on, but not for ever.
-            if (window || (f.live() && now < f.start + 6 * DAY)) out.add(f.sport);
+            if (f.done()) continue;
+            long every;
+            if (F1.equals(f.sport)) {
+                if (f.session.isEmpty() || !f.live()) continue;
+                every = F1_EVERY_MS;
+            } else {
+                boolean cricket = CRICKET.equals(f.sport);
+                boolean window = now >= f.start - LEAD_MS && now < f.start + (cricket ? CRICKET_DAY_MS : TENNIS_MATCH_MS);
+                // A Test runs five days: keep polling while the feed says it is on, but not for ever.
+                if (!window && !(f.live() && now < f.start + MATCH_MS)) continue;
+                every = f.stumps() ? STUMPS_EVERY_MS : cricket ? CRICKET_EVERY_MS : TENNIS_EVERY_MS;
+            }
+            Long other = out.get(f.sport);
+            if (other == null || every < other) out.put(f.sport, every);
         }
         return out;
     }
 
-    /** Stumps, or a stale "live" from before the TV slept: nothing to poll for. */
-    private static boolean resting(Fixture f) {
-        return f.note.contains("Stumps");
-    }
-
-    /** The live followed match for the pill: cricket first, the main follow, then tennis. */
+    /**
+     * The followed match for the chip: one in play (cricket first, the main follow, then tennis),
+     * else one that finished or stopped for the day within {@link #LINGER_MS}.
+     */
     static Fixture headline(Data d, long now) {
-        for (String sport : new String[] {CRICKET, TENNIS}) {
-            for (Fixture f : d.fixtures) {
-                if (sport.equals(f.sport) && f.live() && !resting(f) && now < f.start + 6 * DAY) return f;
+        for (boolean resting : new boolean[] {false, true}) {
+            for (String sport : new String[] {CRICKET, TENNIS}) {
+                for (Fixture f : d.fixtures) {
+                    if (!sport.equals(f.sport) || now >= f.start + MATCH_MS) continue;
+                    boolean rest = f.done() || f.stumps();
+                    if (resting ? rest && now - f.rested < LINGER_MS : f.live() && !rest) return f;
+                }
             }
         }
         return null;
     }
 
-    /** The pill's words for a live match: "NZ 123/5 (11.2) vs IND", batting side first; "Rybakina 6-3 2-6 vs Shnaider". */
-    static String pillText(Fixture f) {
-        if (TENNIS.equals(f.sport)) return surname(f.a) + " " + f.sets() + " vs " + surname(f.b);
-        // The chasing side's line carries the target; before that, whoever has a score is batting.
-        boolean bBats = f.scoreB.contains("target") || (f.scoreA.isEmpty() && !f.scoreB.isEmpty());
-        String bat = bBats ? f.bShort : f.aShort, score = bBats ? f.scoreB : f.scoreA;
-        String other = bBats ? f.aShort : f.bShort;
-        return score.isEmpty() ? f.aShort + " vs " + f.bShort : bat + " " + shortScore(score) + " vs " + other;
+    /** The line under the scores: "SA need 116 off 86", "Day 3, tea. SA lead by 408", "Quarterfinal", "India won by 4 wickets". */
+    static String status(Fixture f) {
+        if (TENNIS.equals(f.sport)) {
+            if (f.done()) return f.won.isEmpty() ? f.note : surname("a".equals(f.won) ? f.a : f.b) + " won";
+            String pause = Innings.pause(f.note);
+            return pause.isEmpty() ? f.stage : f.stage.isEmpty() ? pause : f.stage + ", " + pause.toLowerCase(Locale.US);
+        }
+        if (f.done()) return spell(f.note);
+        List<Innings> all = Innings.parse(f.innings);
+        Innings now = Innings.batting(all);
+        String feed = now == null ? "" : now.a ? f.scoreA : f.scoreB;
+        return Innings.status(all, f.test(), feed, f.phase, f.day, shortCode(f.aShort, f.a), shortCode(f.bShort, f.b));
     }
 
-    /** "132/1 (20.5/50 ov, target 198)" to "132/1 (20.5)". */
-    static String shortScore(String s) {
-        return s.replaceAll("/\\d+ ov", "").replaceAll(",? ?target \\d+", "").replace(" ov)", ")").trim();
+    /** ESPN's abbreviation ("IND-W" as "IND"), or the name's first letters. */
+    static String shortCode(String abbr, String name) {
+        if (abbr.isEmpty()) return (name.length() > 3 ? name.substring(0, 3) : name).toUpperCase(Locale.US);
+        return abbr.replace("-W", "");
+    }
+
+    private static final Pattern BALLS = Pattern.compile("\\s*\\((\\d+)b rem\\)");
+
+    /** ESPN's "India won by 4 wkts (2b rem)" in words: "India won by 4 wickets, 2 balls left". */
+    static String spell(String note) {
+        String s = BALLS.matcher(note).replaceAll(", $1 balls left").replace(", 1 balls", ", 1 ball");
+        return s.replace(" wkts", " wickets").replace(" wkt", " wicket").trim();
     }
 
     static String surname(String name) {
@@ -270,6 +352,7 @@ final class Sports {
             boolean ok = !fresh.containsValue(null);
             synchronized (Sports.class) {
                 Data old = load(c);
+                for (List<Fixture> l : fresh.values()) if (l != null) carry(old.fixtures, l, now);
                 save(c, new Data(merge(old.fixtures, fresh, now), ok ? now : now - DAY + RETRY_MS));
             }
             changed();
@@ -281,11 +364,13 @@ final class Sports {
 
     /** One sport's live scores. Returns whether anything changed. */
     static boolean live(Context c, String sport) {
+        if (F1.equals(sport)) return f1Live(c);
         List<Fixture> got = CRICKET.equals(sport) ? cricket(null) : tennis(null);
         if (got == null) return false;
         boolean changed = false;
         synchronized (Sports.class) {
             Data d = load(c);
+            carry(d.fixtures, got, System.currentTimeMillis());
             Map<String, Fixture> byId = new LinkedHashMap<>();
             for (Fixture f : d.fixtures) byId.put(f.id, f);
             for (Fixture f : got) {
@@ -297,6 +382,21 @@ final class Sports {
         }
         if (changed) changed();
         return changed;
+    }
+
+    /** Hands on what a feed does not know: when each match stopped, and the F1 order a daily fetch would wipe. */
+    private static void carry(List<Fixture> old, List<Fixture> fresh, long now) {
+        Map<String, Fixture> byId = new HashMap<>();
+        for (Fixture f : old) byId.put(f.id, f);
+        for (Fixture f : fresh) {
+            Fixture was = byId.get(f.id);
+            if (was == null) continue;
+            f.top = was.top;
+            f.lap = was.lap;
+            if (!f.done() && !f.stumps()) continue;
+            boolean stopped = f.done() ? was.live() : was.live() && !was.stumps();
+            f.rested = stopped ? now : was.rested;
+        }
     }
 
     /** Today's fetch for each sport, plus finished matches from before that are still recent. A failed sport keeps its old list. */
@@ -344,6 +444,8 @@ final class Sports {
                     String league = leagues != null && leagues.length() > 0 ? leagues.getJSONObject(0).optString("name") : "";
                     JSONArray events = sc.optJSONArray("events");
                     for (int k = 0; events != null && k < events.length(); k++) {
+                        // Some events carry no match at all; they must not fail the rest.
+                        if (!events.getJSONObject(k).has("competitions")) continue;
                         Fixture f = cricketMatch(events.getJSONObject(k), league);
                         if (f != null) out.put(f.id, f);
                     }
@@ -379,11 +481,36 @@ final class Sports {
         f.bShort = b.getJSONObject("team").optString("abbreviation");
         f.scoreA = a.optString("score");
         f.scoreB = b.optString("score");
+        f.innings = innings(a, b);
+        JSONObject kind = comp.optJSONObject("class");
+        f.format = kind == null ? "" : kind.optString("eventType");
+        f.phase = status.getJSONObject("type").optString("description");
+        f.day = status.optString("session");
+        f.flagA = Flags.country(f.a);
+        f.flagB = Flags.country(f.b);
         f.state = status.getJSONObject("type").optString("state", "pre");
         f.note = status.optString("summary", status.getJSONObject("type").optString("detail"));
         f.won = "true".equals(a.optString("winner")) ? "a" : "true".equals(b.optString("winner")) ? "b" : "";
         f.start = utc(e.optString("date"));
         return f;
+    }
+
+    /**
+     * Both sides' innings in playing order. ESPN lists every innings under both sides, marked
+     * isBatting under the one that batted; the score text alone does not say who bats now.
+     */
+    private static String innings(JSONObject a, JSONObject b) {
+        java.util.TreeMap<Integer, String> out = new java.util.TreeMap<>();
+        for (JSONObject side : new JSONObject[] {a, b}) {
+            JSONArray lines = side.optJSONArray("linescores");
+            for (int i = 0; lines != null && i < lines.length(); i++) {
+                JSONObject l = lines.optJSONObject(i);
+                if (l == null || !l.optBoolean("isBatting")) continue;
+                out.put(l.optInt("period"), new Innings(side == a, l.optInt("runs"), l.optInt("wickets"), l.optString("overs", "0"),
+                        "declared".equals(l.optString("description")), l.optInt("isCurrent") == 1).pack());
+            }
+        }
+        return android.text.TextUtils.join(";", out.values());
     }
 
     /** Followed WTA singles from ESPN's scoreboard, for days offset from today (null: today's live board). */
@@ -437,6 +564,8 @@ final class Sports {
         f.b = b.optJSONObject("athlete") == null ? "TBD" : b.getJSONObject("athlete").optString("displayName");
         f.aShort = surname(f.a);
         f.bShort = surname(f.b);
+        f.flagA = nation(a);
+        f.flagB = nation(b);
         f.scoreA = games(a);
         f.scoreB = games(b);
         f.state = type.optString("state", "pre");
@@ -444,6 +573,16 @@ final class Sports {
         f.won = a.optBoolean("winner") ? "a" : b.optBoolean("winner") ? "b" : "";
         f.start = utc(c.optString("date"));
         return f;
+    }
+
+    private static final Pattern NATION = Pattern.compile("/([a-z]{3})\\.png");
+
+    /** A player's country, from the name of ESPN's flag picture. */
+    private static String nation(JSONObject competitor) {
+        JSONObject who = competitor.optJSONObject("athlete");
+        JSONObject flag = who == null ? null : who.optJSONObject("flag");
+        Matcher m = NATION.matcher(flag == null ? "" : flag.optString("href"));
+        return m.find() ? m.group(1) : "";
     }
 
     /** Games per set, "6 3". */
@@ -517,7 +656,7 @@ final class Sports {
                 .getJSONObject("MRData").getJSONObject("RaceTable").getJSONArray("Races");
         for (int i = Math.max(0, races.length() - F1_RESULTS); i < races.length(); i++) {
             JSONObject r = races.getJSONObject(i);
-            JSONObject driver = r.getJSONArray("Results").getJSONObject(0).getJSONObject("Driver");
+            JSONObject win = r.getJSONArray("Results").getJSONObject(0), driver = win.getJSONObject("Driver");
             Fixture f = new Fixture();
             f.id = "f" + r.optString("season") + "-" + r.optString("round") + "-result";
             f.sport = F1;
@@ -526,6 +665,7 @@ final class Sports {
             f.round = r.optString("round");
             f.a = driver.optString("givenName") + " " + driver.optString("familyName");
             f.aShort = driver.optString("code");
+            f.flagA = badge(win);
             f.venue = r.getJSONObject("Circuit").optString("circuitName");
             f.won = "a";
             f.state = "post";
@@ -533,21 +673,100 @@ final class Sports {
             out.add(f);
         }
         if (out.isEmpty()) return out;
-        JSONArray last = new JSONObject(Net.get(JOLPICA + "current/last/results.json?limit=3", null))
+        JSONArray last = new JSONObject(Net.get(JOLPICA + "current/last/results.json?limit=30", null))
                 .getJSONObject("MRData").getJSONObject("RaceTable").getJSONArray("Races");
         if (last.length() > 0) {
             JSONArray top = last.getJSONObject(0).getJSONArray("Results");
-            StringBuilder podium = new StringBuilder();
-            for (int i = 1; i < top.length(); i++) {
-                JSONObject x = top.getJSONObject(i);
+            StringBuilder podium = new StringBuilder(), drivers = new StringBuilder();
+            for (int i = 0; i < top.length(); i++) {
+                JSONObject x = top.getJSONObject(i), who = x.getJSONObject("Driver");
+                if (i > 0) drivers.append(';');
+                drivers.append(who.optString("familyName")).append('|').append(who.optString("code")).append('|').append(badge(x));
+                if (i == 0 || i > 2) continue;
                 JSONObject time = x.optJSONObject("Time");
                 if (podium.length() > 0) podium.append(';');
                 podium.append(x.getJSONObject("Driver").optString("familyName")).append('|')
-                        .append(time != null ? time.optString("time") : x.optString("status"));
+                        .append(time != null ? time.optString("time") : x.optString("status"))
+                        .append('|').append(badge(x));
             }
             out.get(out.size() - 1).podium = podium.toString();
+            out.get(out.size() - 1).drivers = drivers.toString();
         }
         return out;
+    }
+
+    /** A result's number badge. */
+    private static String badge(JSONObject result) {
+        JSONObject team = result.optJSONObject("Constructor");
+        return Flags.driver(result.optString("number"), team == null ? "" : team.optString("constructorId"));
+    }
+
+    /** The running order of the F1 session that is on, from ESPN. Returns whether it changed. */
+    private static boolean f1Live(Context c) {
+        Data d = load(c);
+        Fixture on = null;
+        String drivers = "";
+        for (Fixture f : d.fixtures) {
+            if (!f.session.isEmpty() && f.live()) on = f;
+            if (!f.drivers.isEmpty()) drivers = f.drivers;
+        }
+        if (on == null) return false;
+        String top = "", lap = "";
+        try {
+            JSONArray events = new JSONObject(Net.get(ESPN + "racing/f1/scoreboard", null)).optJSONArray("events");
+            for (int i = 0; events != null && i < events.length(); i++) {
+                JSONArray comps = events.getJSONObject(i).optJSONArray("competitions");
+                for (int k = 0; comps != null && k < comps.length(); k++) {
+                    JSONObject x = comps.getJSONObject(k);
+                    JSONObject status = x.optJSONObject("status");
+                    if (status == null || Math.abs(utc(x.optString("date")) - on.start) > HOUR) continue;
+                    JSONObject type = status.optJSONObject("type");
+                    String state = type == null ? "" : type.optString("state");
+                    if ("pre".equals(state)) continue;
+                    top = order(x.optJSONArray("competitors"), drivers);
+                    boolean race = "Race".equals(on.session) || "Sprint".equals(on.session);
+                    lap = "post".equals(state) ? "Finished" : race && status.optInt("period") > 0 ? "Lap " + status.optInt("period") : "";
+                }
+            }
+        } catch (IOException | JSONException e) {
+            Log.w(TAG, "f1 live: " + e.getMessage());
+            return false;
+        }
+        synchronized (Sports.class) {
+            d = load(c);
+            for (Fixture f : d.fixtures) {
+                if (!f.id.equals(on.id) || (f.top.equals(top) && f.lap.equals(lap))) continue;
+                f.top = top;
+                f.lap = lap;
+                save(c, d);
+                changed();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The first three of a running order, "f1:3:red_bull|VER;...". ESPN gives names, so {@code drivers} supplies the rest. */
+    private static String order(JSONArray all, String drivers) {
+        String[] out = new String[3];
+        for (int i = 0; all != null && i < all.length(); i++) {
+            JSONObject x = all.optJSONObject(i);
+            JSONObject who = x == null ? null : x.optJSONObject("athlete");
+            int place = x == null ? 0 : x.optInt("order");
+            if (who == null || place < 1 || place > 3) continue;
+            String name = who.optString("displayName");
+            out[place - 1] = "|" + surname(name).toUpperCase(Locale.US);
+            for (String driver : drivers.split(";")) {
+                String[] p = driver.split("\\|");
+                if (p.length == 3 && plain(name).contains(plain(p[0]))) out[place - 1] = p[2] + "|" + p[1];
+            }
+        }
+        return out[0] == null || out[1] == null || out[2] == null ? "" : out[0] + ";" + out[1] + ";" + out[2];
+    }
+
+    /** Lower case without accents: "Pérez" and "Perez" are the same driver. */
+    private static String plain(String s) {
+        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.US);
     }
 
     /** "Bay Oval, Mount Maunganui": ESPN's venue name, with its city when the name lacks it. */

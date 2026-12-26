@@ -27,7 +27,8 @@ Your taste (shows, keywords, top music) lives in `home/app/src/main/java/com/sid
 - [dumbtv](https://github.com/humblemuzzu/dumbtv) (MIT): `Guard.java` is ported from its launcher, and its never-disable list guides the debloat.
 - [cleanyourtv](https://github.com/Gathin23/cleanyourtv) supplied the pure-Python ADB client that `debloat/fire.py` runs on. Clone it next to `debloat/` and set up its `tools/venv` first.
 - Outfit font: SIL Open Font License, see `home/FONT-LICENSE-OFL.txt`.
-- Data: TMDB, Apple Marketing Tools RSS, Jolpica F1, Wikimedia Commons, Open-Meteo.
+- Flags: [flag-icons](https://github.com/lipis/flag-icons) (MIT), see `home/FLAGS-LICENSE-MIT.txt`.
+- Data: ESPN, TMDB, Apple Marketing Tools RSS, Jolpica F1, Wikimedia Commons, Open-Meteo.
 
 ## License
 

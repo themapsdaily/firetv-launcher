@@ -3,6 +3,7 @@ package com.siddh.home;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,6 +12,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -23,7 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The score pill in the top-left corner, over Home and every other app (ROADMAP sections 5 and 6),
+ * The score chip in the top-left corner, over Home and every other app (ROADMAP sections 5 and 6),
  * and the polling behind it.
  *
  * It lives in {@link Guard}, the accessibility service that is always bound. Guard's
@@ -31,10 +33,11 @@ import java.util.concurrent.Executors;
  * remote focus, and Guard's window events say which app is in front, so FanCode is left alone
  * during F1. Nothing on screen is read.
  *
- * What it shows, in order: a live followed match ("NZ 123/5 (11.2) vs IND" after a dot in the
- * sport's colour), else the F1 session countdown ({@link Countdown}), else nothing. Small, so it
- * stays out of the way over a film. It fades to half strength after a few seconds and comes back
- * when the score or state changes.
+ * What it shows, in order: a followed match ({@link Sports#headline}), else the F1 session
+ * ({@link Countdown}, then its first three drivers), else nothing. It opens for a few seconds with
+ * both sides, their flags and where the match stands, then shrinks to one faint line. It opens
+ * again only when something happened ({@link Sports.Fixture#moment}): a wicket, a break, a set, a
+ * result. Runs just change the small line.
  *
  * Over another app the remote's menu button (three lines) closes it until Home is back in front.
  * Guard filters key events for this and passes every other key, and menu while the pill is
@@ -43,16 +46,18 @@ import java.util.concurrent.Executors;
  * Network only when there is a reason: fixtures once a day, live scores only inside a window
  * around a followed match ({@link Sports#pollable}). The F1 countdown is worked out on the stick.
  *
- * Settings, as Home launch extras: {@code --ez scores false} turns the pill off;
+ * Settings: the "Live score pill" switch in Home's quick panel, or as Home launch extras
+ * {@code --ez scores false} turns it off;
  * {@code --es scores_hide <pkg,pkg>} keeps it off over those apps;
  * {@code --es f1_sessions Race,Qualifying} limits the countdown to those sessions.
  */
 final class Scores {
     private static final String FANCODE = "com.fancode.tv";
-    private static final long CRICKET_EVERY_MS = 45_000, TENNIS_EVERY_MS = 60_000;
     private static final long LIVE_TICK_MS = 15_000, IDLE_TICK_MS = 60_000;
-    private static final long DIM_AFTER_MS = 5000;
-    private static final float DIM = 0.5f;
+    private static final long OPEN_MS = 6000;
+    /** The small line's strength: readable when looked at, easy to ignore over a film. */
+    private static final float DIM = 0.7f;
+    private static final int TEXT = 0xFFF4F5F7, SOFT = 0xFFB4BAC4;
 
     private final Context c;
     private final float s;
@@ -60,18 +65,18 @@ final class Scores {
     private final ExecutorService net = Executors.newSingleThreadExecutor();
     private final WindowManager wm;
     private final LinearLayout pill;
-    private final View dot;
-    private final TextView text;
     private final Map<String, Long> polled = new HashMap<>();
     private volatile boolean fetching;
     private String front = "", frontClass = "";
-    private String lastChange = "";
+    /** The moment last opened for, and what is drawn now, so an unchanged chip is left alone. */
+    private String lastMoment = "", drawn = "";
+    private boolean open;
     /** Closed with the menu button; open again once Home is in front. */
     private boolean closed;
     private boolean menuDown;
 
     private final Runnable tick = this::tick;
-    private final Runnable dim = () -> pillAlpha(DIM, 600);
+    private final Runnable shrink = this::shrink;
 
     Scores(Context service) {
         c = service;
@@ -80,31 +85,12 @@ final class Scores {
         wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
 
         pill = new LinearLayout(c);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(px(14), px(8), px(16), px(8));
+        pill.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(px(12));
+        bg.setCornerRadius(px(14));
         bg.setColor(0xE60A0B0D);     // a floating tile, like Home's status bar
         bg.setStroke(Math.max(1, px(1)), 0x1AFFFFFF);
         pill.setBackground(bg);
-
-        dot = new View(c);
-        GradientDrawable round = new GradientDrawable();
-        round.setShape(GradientDrawable.OVAL);
-        dot.setBackground(round);
-        pill.addView(dot, new LinearLayout.LayoutParams(px(9), px(9)));
-
-        text = new TextView(c);
-        text.setTextColor(0xFFF4F5F7);
-        text.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(22));
-        text.setTypeface(Fonts.file(c, "BarlowCondensed-SemiBold"));
-        text.setLetterSpacing(0.02f);
-        text.setIncludeFontPadding(false);
-        text.setSingleLine();
-        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(-2, -2);
-        xl.leftMargin = px(10);
-        pill.addView(text, xl);
-
         pill.setVisibility(View.GONE);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -114,9 +100,9 @@ final class Scores {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
-        // Inside the TV-safe area, level with Home's clock pill on the right.
-        lp.x = px(80);
-        lp.y = px(52);
+        // Tucked into the corner, clear of titles and subtitles.
+        lp.x = px(24);
+        lp.y = px(20);
         lp.windowAnimations = 0;
         wm.addView(pill, lp);
     }
@@ -176,10 +162,12 @@ final class Scores {
         Sports.Data d = Sports.load(c);
         final boolean daily = Sports.stale(d, now);
         final List<String> due = new ArrayList<>();
-        for (String sport : Sports.pollable(d, now)) {
-            long every = Sports.CRICKET.equals(sport) ? CRICKET_EVERY_MS : TENNIS_EVERY_MS;
+        for (Map.Entry<String, Long> e : Sports.pollable(d, now).entrySet()) {
+            String sport = e.getKey();
+            // The F1 order is only for the chip, and FanCode shows it anyway.
+            if (Sports.F1.equals(sport) && (!wanted() || FANCODE.equals(front))) continue;
             Long at = polled.get(sport);
-            if (at == null || now - at >= every - 1000) {
+            if (at == null || now - at >= e.getValue() - 1000) {
                 due.add(sport);
                 polled.put(sport, now);
             }
@@ -206,17 +194,23 @@ final class Scores {
             hide();
             return next;
         }
-        Sports.Fixture f = Sports.headline(d, now);
+        final Sports.Fixture f = Sports.headline(d, now);
         if (f != null) {
-            show(f.sport, true, Sports.pillText(f), f.id + f.change());
+            show(f.moment(), f.change(), small -> match(f, small));
             return next;
         }
         Countdown.State cd = Countdown.at(Sports.sessions(c, d), now, FANCODE.equals(front));
         if (cd.kind == Countdown.Kind.HIDDEN) {
             hide();
         } else {
-            // Keyed on the state, not the ticking text, so the pill dims and only pops back on a new stage.
-            show(Sports.F1, cd.kind == Countdown.Kind.UNDERWAY, cd.text, cd.kind + cd.session.name + cd.session.start);
+            // Opened for a new stage, not for every tick of the clock.
+            final Sports.Fixture on = session(d, cd.session.start);
+            boolean order = cd.kind == Countdown.Kind.UNDERWAY && on != null && !on.top.isEmpty();
+            show(cd.kind + cd.session.name + cd.session.start + (order ? on.lap.equals("Finished") : ""),
+                    order ? on.top + on.lap : cd.text, small -> {
+                        if (order) order(on, small);
+                        else countdown(cd.text, cd.kind == Countdown.Kind.UNDERWAY);
+                    });
         }
         return Math.max(100, Math.min(next, cd.next));
     }
@@ -232,35 +226,191 @@ final class Scores {
         return true;
     }
 
-    private void show(String sport, boolean live, String words, String change) {
-        GradientDrawable round = (GradientDrawable) dot.getBackground();
-        round.setColor(Sports.colour(sport));
-        // A match or session that is on gets a solid dot; a countdown a faint one.
-        round.setAlpha(live ? 255 : 90);
-        text.setText(words);
+    private static Sports.Fixture session(Sports.Data d, long start) {
+        for (Sports.Fixture f : d.fixtures) if (!f.session.isEmpty() && f.start == start) return f;
+        return null;
+    }
+
+    private interface Content {
+        void draw(boolean small);
+    }
+
+    /**
+     * Puts {@code content} on the chip. A new {@code moment} opens it; otherwise it is only redrawn,
+     * at the size it has, when {@code words} differ from what is there.
+     */
+    private void show(String moment, String words, Content content) {
         boolean appearing = pill.getVisibility() != View.VISIBLE;
-        if (!appearing && change.equals(lastChange)) return;
-        lastChange = change;
+        if (appearing || !moment.equals(lastMoment)) {
+            lastMoment = moment;
+            open = true;
+            ui.removeCallbacks(shrink);
+            ui.postDelayed(shrink, OPEN_MS);
+        }
+        String now = open + words;
+        if (!appearing && now.equals(drawn)) return;
+        drawn = now;
+        pill.removeAllViews();
+        pill.setPadding(px(open ? 18 : 12), px(open ? 14 : 7), px(open ? 18 : 12), px(open ? 14 : 7));
+        content.draw(!open);
+        if (open) level();
         if (appearing) {
             pill.setAlpha(0f);
             pill.setVisibility(View.VISIBLE);
         }
-        pillAlpha(1f, 250);
-        ui.removeCallbacks(dim);
-        ui.postDelayed(dim, DIM_AFTER_MS);
+        pill.animate().cancel();
+        pill.animate().alpha(open ? 1f : DIM).setDuration(open ? 250 : 500).start();
+    }
+
+    /** Makes every line as wide as the widest, so the scores line up on the right and nothing is cut. */
+    private void level() {
+        int any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), widest = 0;
+        for (int i = 0; i < pill.getChildCount(); i++) {
+            pill.getChildAt(i).measure(any, any);
+            widest = Math.max(widest, pill.getChildAt(i).getMeasuredWidth());
+        }
+        for (int i = 0; i < pill.getChildCount(); i++) pill.getChildAt(i).getLayoutParams().width = widest;
+    }
+
+    private void shrink() {
+        open = false;
+        render();
     }
 
     private void hide() {
-        ui.removeCallbacks(dim);
-        lastChange = "";
+        ui.removeCallbacks(shrink);
+        lastMoment = drawn = "";
         if (pill.getVisibility() == View.VISIBLE) {
             pill.animate().cancel();
             pill.setVisibility(View.GONE);
         }
     }
 
-    private void pillAlpha(float to, long ms) {
-        pill.animate().cancel();
-        pill.animate().alpha(to).setDuration(ms).start();
+    // ---- what the chip draws ----
+
+    private TextView words(String s, float size, int weight, int colour) {
+        TextView t = new TextView(c);
+        t.setTextColor(colour);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
+        t.setTypeface(Fonts.outfit(c, weight));
+        t.setFontFeatureSettings("tnum");     // digits of one width, so nothing shuffles as they change
+        t.setIncludeFontPadding(false);
+        t.setSingleLine();
+        t.setText(s);
+        return t;
+    }
+
+    private LinearLayout line() {
+        LinearLayout l = new LinearLayout(c);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private static void add(LinearLayout to, View v, int left) {
+        ViewGroup.LayoutParams had = v.getLayoutParams();
+        LinearLayout.LayoutParams p = had == null ? new LinearLayout.LayoutParams(-2, -2) : new LinearLayout.LayoutParams(had.width, had.height);
+        p.leftMargin = left;
+        to.addView(v, p);
+    }
+
+    /** A flag or driver number, or {@code letters} where there is neither. */
+    private View badge(String key, String letters, float h, int colour) {
+        Drawable d = Flags.badge(c, key);
+        if (d == null) return words(letters, h * 0.85f, 600, colour);
+        View v = new View(c);
+        v.setBackground(d);
+        v.setLayoutParams(new ViewGroup.LayoutParams(px(h * 4 / 3), px(h)));
+        return v;
+    }
+
+    /** Open: a row for each side, then where the match stands. Small: both flags and scores on one line. */
+    private void match(Sports.Fixture f, boolean small) {
+        boolean tennis = Sports.TENNIS.equals(f.sport);
+        List<Innings> all = Innings.parse(f.innings);
+        Innings bat = f.live() ? Innings.batting(all) : null;
+        LinearLayout one = line();
+        for (int i = 0; i < 2; i++) {
+            boolean a = i == 0;
+            String name = a ? f.a : f.b, key = a ? f.flagA : f.flagB;
+            String code = tennis ? Sports.surname(name) : Sports.shortCode(a ? f.aShort : f.bShort, name);
+            // Bright: who is batting, or who won. Tennis stays level while it is on.
+            boolean bright = f.done() ? f.won.isEmpty() || "a".equals(f.won) == a : bat == null || bat.a == a;
+            int colour = bright ? TEXT : SOFT;
+            String score = tennis ? "" : Innings.side(all, a);
+            if (small) {
+                if (!a) add(one, words("", 1, 400, 0), px(tennis ? 10 : 16));
+                if (tennis && !a) {
+                    add(one, words(f.sets(), 21, 600, TEXT), 0);
+                    add(one, badge(key, code, 18, colour), px(10));
+                } else {
+                    add(one, badge(key, code, 18, colour), 0);
+                    if (!score.isEmpty()) add(one, words(score, 21, 600, colour), px(9));
+                    if (bat != null && bat.a == a) add(one, words(bat.overs() + " ov", 18, 500, SOFT), px(8));
+                }
+                continue;
+            }
+            LinearLayout r = line();
+            add(r, badge(key, tennis ? "" : code, 27, colour), 0);
+            // A side with no flag already shows its letters there.
+            if (tennis || !key.isEmpty()) add(r, words(code, 25, 600, colour), px(12));
+            r.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+            if (tennis) {
+                String[] mine = (a ? f.scoreA : f.scoreB).trim().split(" "), theirs = (a ? f.scoreB : f.scoreA).trim().split(" ");
+                for (int k = 0; k < mine.length && !mine[k].isEmpty(); k++) {
+                    boolean ahead = k >= theirs.length || mine[k].compareTo(theirs[k]) >= 0;
+                    TextView g = words(mine[k], 27, 600, ahead ? TEXT : SOFT);
+                    g.setGravity(Gravity.CENTER);
+                    g.setLayoutParams(new ViewGroup.LayoutParams(px(26), -2));
+                    add(r, g, px(k == 0 ? 28 : 6));
+                }
+            } else {
+                if (bat != null && bat.a == a) add(r, words(bat.overs() + " ov", 20, 500, SOFT), px(28));
+                add(r, words(score, 27, 600, colour), px(bat != null && bat.a == a ? 12 : 28));
+            }
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            p.topMargin = a ? 0 : px(9);
+            pill.addView(r, p);
+        }
+        if (small) {
+            pill.addView(one);
+            return;
+        }
+        String status = Sports.status(f);
+        if (!status.isEmpty()) under(status);
+    }
+
+    private void under(String status) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.topMargin = px(11);
+        pill.addView(words(status, 20, 500, 0xFFC9CED6), p);
+    }
+
+    private void countdown(String text, boolean on) {
+        LinearLayout l = line();
+        View dot = new View(c);
+        GradientDrawable round = new GradientDrawable();
+        round.setShape(GradientDrawable.OVAL);
+        round.setColor(Sports.colour(Sports.F1));
+        // A session that is on gets a solid dot; a countdown a faint one.
+        round.setAlpha(on ? 255 : 110);
+        dot.setBackground(round);
+        dot.setLayoutParams(new ViewGroup.LayoutParams(px(9), px(9)));
+        add(l, dot, 0);
+        add(l, words(text, 21, 600, TEXT), px(10));
+        pill.addView(l);
+    }
+
+    /** The first three cars: number and name when open, numbers alone when small. */
+    private void order(Sports.Fixture f, boolean small) {
+        LinearLayout l = line();
+        for (String place : f.top.split(";")) {
+            String[] p = place.split("\\|", -1);
+            String name = p.length > 1 ? p[1] : "";
+            add(l, badge(p[0], small ? name : "", small ? 18 : 27, TEXT), l.getChildCount() == 0 ? 0 : px(small ? 7 : 20));
+            if (!small) add(l, words(name, 25, 600, TEXT), px(9));
+        }
+        if (small && !f.lap.isEmpty()) add(l, words(f.lap, 21, 600, TEXT), px(12));
+        pill.addView(l);
+        if (!small) under(f.lap.isEmpty() ? f.stage : f.stage + ", " + f.lap.toLowerCase(java.util.Locale.US));
     }
 }

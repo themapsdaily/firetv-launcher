@@ -71,7 +71,7 @@ public final class Scoreboard extends Activity {
     private static final long RECENT_MS = 7 * 86400_000L;
     /** F1 sessions change state by the clock, so the view redraws now and then while open. */
     private static final long REDRAW_MS = 30_000;
-    private static final Pattern OVERS = Pattern.compile("\\(([\\d.]+)"), BALLS = Pattern.compile("\\s*\\((\\d+)b rem\\)");
+    private static final Pattern OVERS = Pattern.compile("\\(([\\d.]+)");
     private static final Locale EN = Locale.ENGLISH;
 
     /** One item in a column: a card or row that takes focus, or a label or empty note that does not. */
@@ -155,13 +155,13 @@ public final class Scoreboard extends Activity {
         return Math.round(v * s);
     }
 
-    /** Barlow Condensed: labels, tags and numbers. {@code style} is Medium, SemiBold, Bold or BoldItalic. */
+    /** Labels, tags and numbers. {@code size} is the design's, for a condensed face; Outfit is wider, so it is set smaller. */
     private TextView cond(String words, float size, String style, int colour, float tracking) {
         TextView t = new TextView(this);
-        t.setTypeface(Fonts.file(this, "BarlowCondensed-" + style));
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
+        t.setTypeface(Fonts.outfit(this, "Medium".equals(style) ? 500 : "SemiBold".equals(style) ? 600 : 700));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size * 0.84f));
         t.setTextColor(colour);
-        t.setLetterSpacing(tracking);
+        t.setLetterSpacing(tracking * 0.6f);
         t.setIncludeFontPadding(false);
         t.setSingleLine();
         t.setEllipsize(TextUtils.TruncateAt.END);
@@ -169,10 +169,10 @@ public final class Scoreboard extends Activity {
         return t;
     }
 
-    /** Barlow: names and sentences. */
+    /** Names and sentences. */
     private TextView body(String words, float size, boolean semibold, int colour) {
         TextView t = new TextView(this);
-        t.setTypeface(Fonts.file(this, semibold ? "Barlow-SemiBold" : "Barlow-Medium"));
+        t.setTypeface(Fonts.outfit(this, semibold ? 600 : 500));
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
         t.setTextColor(colour);
         t.setIncludeFontPadding(false);
@@ -482,6 +482,18 @@ public final class Scoreboard extends Activity {
         return t;
     }
 
+    /** A side's flag, or its letters where there is none (franchises, a player still to be decided). */
+    private View badge(Sports.Fixture f, boolean a, boolean tennis, int colour) {
+        Drawable flag = Flags.badge(this, a ? f.flagA : f.flagB);
+        String name = a ? f.a : f.b;
+        if (flag == null) return code(tennis ? initials(name) : Sports.shortCode(a ? f.aShort : f.bShort, name), tennis, colour);
+        View v = new View(this);
+        v.setBackground(flag);
+        v.setAlpha(colour == TEXT ? 1f : 0.55f);
+        v.setLayoutParams(new LinearLayout.LayoutParams(px(48), px(36)));
+        return v;
+    }
+
     /** "12:30" with a small "PM" after it. */
     private static CharSequence clock(long t) {
         String hm = new SimpleDateFormat("h:mm", EN).format(new Date(t));
@@ -578,18 +590,6 @@ public final class Scoreboard extends Activity {
         return out.length() == 0 ? "?" : out.toString();
     }
 
-    /** ESPN's abbreviation ("IND-W" as "IND"), or the name's first letters. */
-    private static String shortCode(String abbr, String name) {
-        if (abbr.isEmpty()) return name.length() > 3 ? name.substring(0, 3).toUpperCase(EN) : name.toUpperCase(EN);
-        return abbr.replace("-W", "");
-    }
-
-    /** ESPN's "India won by 4 wkts (2b rem)" in words: "India won by 4 wickets, 2 balls left". */
-    private static String spell(String note) {
-        String s = BALLS.matcher(note).replaceAll(", $1 balls left").replace(", 1 balls", ", 1 ball");
-        return s.replace(" wkts", " wickets").replace(" wkt", " wicket").trim();
-    }
-
     // ---- fixtures ----
 
     /** Fills a column's Fixtures; returns the note for its header. */
@@ -642,7 +642,7 @@ public final class Scoreboard extends Activity {
         LinearLayout r = row();
         String name = a ? f.a : f.b;
         int colour = tbd(name) ? MUTED : TEXT;
-        r.addView(code(tennis ? initials(name) : shortCode(a ? f.aShort : f.bShort, name), tennis, colour));
+        r.addView(badge(f, a, tennis, colour));
         r.addView(body(tennis ? Sports.surname(name) : name, 26, true, colour), grow(px(14), 0));
         return r;
     }
@@ -653,7 +653,7 @@ public final class Scoreboard extends Activity {
         int o = px(RING);
         r.setPadding(o + px(18), o + px(14), o + px(18), o + px(14));
         r.addView(body(tournament(f), 18, false, MUTED), grow(0, 0));
-        r.addView(cond(shortCode(f.aShort, f.a) + " v " + shortCode(f.bShort, f.b), 22, "Bold", TEXT, 0), lp(-2, -2, px(12), 0, 0, 0));
+        r.addView(cond(Sports.shortCode(f.aShort, f.a) + " v " + Sports.shortCode(f.bShort, f.b), 22, "Bold", TEXT, 0), lp(-2, -2, px(12), 0, 0, 0));
         if (!f.stage.isEmpty()) r.addView(tag(f.stage, i, true), lp(-2, -2, px(12), 0, 0, 0));
         return r;
     }
@@ -788,7 +788,7 @@ public final class Scoreboard extends Activity {
             g.setColor(f.live() ? LIVE : decided ? ACCENT[i] : NO_RESULT);
             dot.setBackground(g);
             res.addView(dot, new LinearLayout.LayoutParams(px(10), px(10)));
-            res.addView(body(spell(f.note), 21, true, decided ? TEXT : SOFT), grow(px(10), 0));
+            res.addView(body(Sports.spell(f.note), 21, true, decided ? TEXT : SOFT), grow(px(10), 0));
             put(c, res);
         }
         String when = f.live() ? "●  Live" : day(f.start, now, false);
@@ -805,13 +805,14 @@ public final class Scoreboard extends Activity {
         int colour = lost ? DIM : TEXT;
         String name = a ? f.a : f.b, mine = a ? f.scoreA : f.scoreB, theirs = a ? f.scoreB : f.scoreA;
         LinearLayout r = row();
-        r.addView(code(tennis ? initials(name) : shortCode(a ? f.aShort : f.bShort, name), tennis, colour));
+        r.addView(badge(f, a, tennis, colour));
         TextView n = body(tennis ? Sports.surname(name) : name, 26, true, colour);
         if (!tennis) {
             r.addView(n, grow(px(14), px(12)));
             if (!mine.isEmpty()) {
                 int cut = mine.indexOf(" (");
-                r.addView(cond(cut < 0 ? mine : mine.substring(0, cut), 44, "Bold", colour, 0));
+                // Two innings in a Test need the room a long country name would lose.
+                r.addView(cond(cut < 0 ? mine : mine.substring(0, cut), mine.contains("&") ? 34 : 44, "Bold", colour, 0));
                 Matcher m = OVERS.matcher(mine);
                 TextView ov = cond(m.find() ? m.group(1) : "", 18, "Medium", MUTED, 0);
                 ov.setGravity(Gravity.END);
@@ -858,7 +859,7 @@ public final class Scoreboard extends Activity {
         who.addView(cond("WINNER", 18, "SemiBold", SOFT, 0.12f));
         who.addView(body(f.a, 30, true, TEXT), lp(-2, -2, 0, px(2), 0, 0));
         p1.addView(who, grow(px(18), px(12)));
-        p1.addView(driver(f.aShort));
+        p1.addView(driver(f.flagA, f.aShort, 45));
         put(c, p1);
         if (!f.podium.isEmpty()) {
             LinearLayout podium = column();
@@ -868,7 +869,8 @@ public final class Scoreboard extends Activity {
                 LinearLayout r = row();
                 r.setPadding(px(18), px(14), px(18), px(14));
                 r.addView(cond("P" + (k + 2), 34, "BoldItalic", SOFT, 0), new LinearLayout.LayoutParams(px(54), -2));
-                r.addView(body(p[0], 24, true, MUTED), grow(0, 0));
+                r.addView(driver(p.length > 2 ? p[2] : "", "", 27));
+                r.addView(body(p[0], 24, true, MUTED), grow(px(12), 0));
                 r.addView(cond(p.length > 1 ? p[1] : "", 20, "SemiBold", MUTED, 0));
                 podium.addView(r);
                 View line = new View(this);
@@ -888,16 +890,19 @@ public final class Scoreboard extends Activity {
         LinearLayout r = row();
         r.addView(cond("P1", 40, "BoldItalic", ACCENT[i], 0));
         r.addView(body(f.a, 26, true, TEXT), grow(px(14), px(12)));
-        r.addView(driver(f.aShort));
+        r.addView(driver(f.flagA, f.aShort, 36));
         put(c, r);
         return c;
     }
 
-    private TextView driver(String code) {
-        TextView t = cond(code, 22, "Bold", TEXT, 0);
-        t.setPadding(px(12), px(6), px(12), px(6));
-        t.setBackground(round(BG, px(8)));
-        return t;
+    /** A driver's number in the team's colour, or the three-letter code if the number is unknown. */
+    private View driver(String key, String code, float h) {
+        Drawable number = Flags.badge(this, key);
+        if (number == null) return cond(code, 22, "Bold", TEXT, 0);
+        View v = new View(this);
+        v.setBackground(number);
+        v.setLayoutParams(new LinearLayout.LayoutParams(px(h * 4 / 3), px(h)));
+        return v;
     }
 
     // ---- focus ----
@@ -912,7 +917,7 @@ public final class Scoreboard extends Activity {
             boolean on = k == tab;
             t.setBackground(on ? round(TEXT, px(28)) : null);
             t.setTextColor(on ? BG : MUTED);
-            t.setTypeface(Fonts.file(this, on ? "BarlowCondensed-Bold" : "BarlowCondensed-SemiBold"));
+            t.setTypeface(Fonts.outfit(this, on ? 700 : 600));
         }
         for (int c = 0; c < entries.size(); c++) {
             List<Entry> list = entries.get(c);
@@ -1082,7 +1087,7 @@ public final class Scoreboard extends Activity {
                         : f.aShort + " " + f.scoreA + (f.scoreB.isEmpty() ? "" : "     " + f.bShort + " " + f.scoreB)});
             }
             if (!f.venue.isEmpty()) facts.add(new String[] {"Venue", f.venue});
-            if (!f.note.isEmpty()) facts.add(new String[] {"Status", spell(f.note)});
+            if (!f.note.isEmpty()) facts.add(new String[] {"Status", Sports.spell(f.note)});
         }
         for (int k = 0; k < facts.size(); k++) {
             LinearLayout r = row();

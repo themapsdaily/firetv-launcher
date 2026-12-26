@@ -112,13 +112,17 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 
 ## 5. Live score overlay (top-left)
 
-**Goal:** a small score pill in the top-left corner, on Home and on top of other apps, for followed matches that are live.
+**Goal:** a small, discreet score chip in the top-left corner, on Home and on top of other apps, for followed matches that are live.
 
-**Status (2026-10-24): built**, in `Scores.java`, running inside Guard. The expanded card and a test on the real remote are left.
+**Status (2026-12-26): rebuilt**, in `Scores.java`, running inside Guard: both sides' scores, flags, correct Test scores. A test on the real remote is left.
 
 **Behaviour**
-- One short line after a dot in the sport's colour, in Barlow Condensed at 22 px: `NZ 123/5 (11.2) vs IND` (batting side first), `Rybakina 6-3 2-6 7-5 vs Shnaider`. Without a live match it shows the F1 countdown (section 6), else nothing.
-- Fades to half strength after 5 seconds; comes back when the score or state changes.
+- Tucked into the corner (24, 20). It opens for 6 seconds with a row for each side and a line saying where the match stands, then shrinks to one faint line: both flags, both scores and the overs.
+- **Cricket:** flag, team, overs and score for both sides, the batting side brighter. Under them: "SA need 68 off 86", "Run rate 7.3", "Day 3. SA lead by 408", "Day 5, tea. IND need 449, 4 wickets left", "Day 1, stumps". Tests show every innings: `489 & 260/5d`.
+- **Tennis:** flag, surname and games per set for both players, then the round.
+- **F1:** the countdown (section 6), then the first three drivers as race numbers in team colours, with the lap.
+- It opens again only for a wicket, a new innings, a break in play, a finished set or the result. Runs just change the small line.
+- A result, or the score at stumps, stays 20 minutes. At stumps ESPN is asked every 15 minutes, so the chip comes back when play does.
 - Never takes remote focus.
 - **Close it:** over another app, the menu button (three lines) hides it until Home is back in front. Over the app, menu reaches the app as usual once the pill is hidden.
 - Hidden on the Sports view, which shows it all already.
@@ -133,16 +137,16 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - [x] Check it does not take remote focus.
 - [x] Today's fixtures and live cricket and tennis.
 - [x] Polling inside the match window, from Guard instead of a separate foreground service.
-- [x] Compact pill, with the fade and pop-back.
+- [x] Compact chip, with the fade and pop-back.
+- [x] Flags, both sides, overs, and the innings worked out from ESPN's innings list instead of its score text (`Innings.java`, unit tests on real matches).
 - [x] Turn it off, or off per app.
 - [x] Close it with the menu button until back on Home (tested on the emulator).
 - [ ] **Test on the real remote:** during a live match, open Netflix and press menu.
-- [ ] Expanded card, opened by a remote button: every live followed match, then the next fixture.
 - [ ] Games line, once Games mode exists (section 4).
 
 ## 6. F1 session countdown
 
-**Replaces live F1 position.** No free live F1 feed, so the TV says when a session is about to start and that it is on, from Jolpica's session times.
+The TV says when a session is about to start, from Jolpica's session times. While one runs, ESPN's F1 scoreboard gives the running order.
 
 **Status (2026-10-24): built**, in `Countdown.java` (11 unit tests) and shown by the pill.
 
@@ -150,6 +154,7 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - From 30 to 10 minutes before a session (practice, sprint qualifying, sprint, qualifying, race), the pill pops up for 8 seconds at 30, 25, 20 and 15 minutes: "Qualifying in 28 min".
 - From 10 minutes, it stays and counts down in minutes and seconds: "Qualifying in 7:42".
 - At the start it says the session is underway, for a fixed length: practice 60 minutes, sprint qualifying 45, qualifying 60, sprint 40, race 2 hours 15. A red-flagged session that runs longer ends early.
+- Once ESPN has an order, the first three replace "underway". Built on a finished weekend's data; how quickly ESPN updates it during a session is not known until the 2027 season starts.
 - Never while FanCode (`com.fancode.tv`) is in front; leaving FanCode during a session shows "underway".
 
 **Tasks**
@@ -158,6 +163,7 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - [x] Wired to the pill, with the FanCode rule and the underway state.
 - [x] Settings: `--ez scores false` turns it off with the pill; `--es f1_sessions Race,Qualifying` limits it to those sessions.
 - [ ] Check a sprint weekend's sessions (section 4).
+- [ ] Check the live order during a real session.
 
 ## 7. Sports view (full screen)
 
@@ -168,12 +174,12 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 **Layout**
 - Two tabs: **Fixtures** (live matches first) and **Results**. No standings: not wanted (2026-10-24).
 - Three columns, one per sport: Cricket, Formula 1, WTA Tennis. Up and down move between cards and scroll the column; left and right move between sports. Cards near the bottom fade out.
-- Fixture card: tournament top-left, stage top-right, both sides with a code chip, day and time on the right, venue in the footer. The next match has an accent border; later cricket fixtures are one-line rows.
+- Fixture card: tournament top-left, stage top-right, both sides with a flag, day and time on the right, venue in the footer. The next match has an accent border; later cricket fixtures are one-line rows.
 - F1: this weekend's sessions with day and time, the next one marked, the race on a red tint; then the next rounds. Results show the winner and podium with gaps, then earlier winners.
 - Results: scores with overs for cricket, the result spelled out ("India won by 4 wickets, 1 ball left"); set boxes for tennis, with RET for a retirement.
 - Select opens a short detail panel (date, match, score, venue, status; or the F1 sessions or podium). Back closes it, then the view.
 
-**Look.** Near-black, one accent per sport (cricket #4C9BFF, F1 #FF4D3D, tennis #C8F24A), Barlow Condensed for labels and numbers, Barlow for text (both OFL, in `assets/fonts`). A white ring marks focus. The earlier stadium background and glass panels were dropped for this design, which needs no blur and is light on the stick's GPU.
+**Look.** Near-black, one accent per sport (cricket #4C9BFF, F1 #FF4D3D, tennis #C8F24A), Outfit throughout, like the rest of the app. Flags for cricket and tennis, driver numbers in team colours for F1. A white ring marks focus. The earlier stadium background and glass panels were dropped for this design, which needs no blur and is light on the stick's GPU.
 
 **Icons** (vector drawables): cricket ball, F1 flag, tennis ball, and a trophy for the Sports tile.
 
@@ -183,7 +189,7 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - [x] Sport icons on the column headers.
 - [x] Open it from Home (the status bar's Sports tile; the pill never takes focus).
 - [x] Basic match detail panel.
-- [ ] Full cricket scorecard in the detail (batting and bowling).
+- Full cricket scorecards: not wanted (2026-12-26).
 - [ ] IPL points table during the season, if wanted.
 - [ ] **Spike:** open the view while another app is in front: a long-press of a remote button, or the expanded card's button (section 5).
 - [ ] Games column, only during a Games.

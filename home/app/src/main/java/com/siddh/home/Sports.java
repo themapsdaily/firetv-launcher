@@ -141,6 +141,11 @@ final class Sports {
             return out.toString();
         }
 
+        /** What closing the chip hides: this match until it ends; its result is a new thing. */
+        String closeKey() {
+            return sport + id + (done() ? "/done" : "");
+        }
+
         /** Tennis set scores from a's side, "6-4 3-2". */
         String sets() {
             String[] x = scoreA.trim().split(" "), y = scoreB.trim().split(" ");
@@ -267,13 +272,14 @@ final class Sports {
 
     /**
      * The followed match for the chip: one in play (cricket first, the main follow, then tennis),
-     * else one that finished or stopped for the day within {@link #LINGER_MS}.
+     * else one that finished or stopped for the day within {@link #LINGER_MS}. Those whose
+     * {@link Fixture#closeKey} is in {@code closed} are passed over.
      */
-    static Fixture headline(Data d, long now) {
+    static Fixture headline(Data d, long now, java.util.Set<String> closed) {
         for (boolean resting : new boolean[] {false, true}) {
             for (String sport : new String[] {CRICKET, TENNIS}) {
                 for (Fixture f : d.fixtures) {
-                    if (!sport.equals(f.sport) || now >= f.start + MATCH_MS) continue;
+                    if (!sport.equals(f.sport) || now >= f.start + MATCH_MS || closed.contains(f.closeKey())) continue;
                     boolean rest = f.done() || f.stumps();
                     if (resting ? rest && now - f.rested < LINGER_MS : f.live() && !rest) return f;
                 }
@@ -313,6 +319,12 @@ final class Sports {
     static String surname(String name) {
         int i = name.lastIndexOf(' ');
         return i < 0 ? name : name.substring(i + 1);
+    }
+
+    /** "Swiatek" as "SWI", for the small chip. */
+    static String playerCode(String name) {
+        String s = surname(name);
+        return (s.length() > 3 ? s.substring(0, 3) : s).toUpperCase(Locale.US);
     }
 
     /** The F1 sessions the countdown covers, in start order: all, or those named in the "f1.sessions" setting. */

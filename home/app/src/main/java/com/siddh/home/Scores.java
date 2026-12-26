@@ -19,8 +19,10 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -39,8 +41,8 @@ import java.util.concurrent.Executors;
  * again only when something happened ({@link Sports.Fixture#moment}): a wicket, a break, a set, a
  * result. Runs just change the small line.
  *
- * Over another app the remote's menu button (three lines) closes it until Home is back in front.
- * Guard filters key events for this and passes every other key, and menu while the pill is
+ * The remote's menu button (three lines) closes it, on Home and over any app: that match or session
+ * stays away until it ends, others still show ({@link #CLOSED}). Guard filters key events for this and passes every other key, and menu while the pill is
  * hidden, through untouched.
  *
  * Network only when there is a reason: fixtures once a day, live scores only inside a window
@@ -57,6 +59,8 @@ final class Scores {
     private static final long OPEN_MS = 6000;
     /** The small line's strength: readable when looked at, easy to ignore over a film. */
     private static final float DIM = 0.7f;
+    /** Setting: what was closed with the menu button. Turning the chip off and on again empties it. */
+    static final String CLOSED = "scores.closed";
     private static final int TEXT = 0xFFF4F5F7, SOFT = 0xFFB4BAC4;
 
     private final Context c;
@@ -71,8 +75,8 @@ final class Scores {
     /** The moment last opened for, and what is drawn now, so an unchanged chip is left alone. */
     private String lastMoment = "", drawn = "";
     private boolean open;
-    /** Closed with the menu button; open again once Home is in front. */
-    private boolean closed;
+    /** What is on the chip, as {@link Sports.Fixture#closeKey} has it. */
+    private String showing = "";
     private boolean menuDown;
 
     private final Runnable tick = this::tick;
@@ -129,7 +133,6 @@ final class Scores {
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) return;
         front = pkg;
         frontClass = cls;
-        if (c.getPackageName().equals(pkg) && cls.endsWith(".Home")) closed = false;
         render();
     }
 
@@ -138,16 +141,30 @@ final class Scores {
         if (e.getKeyCode() != KeyEvent.KEYCODE_MENU) return false;
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() > 0) return menuDown;
-            menuDown = pill.getVisibility() == View.VISIBLE && !c.getPackageName().equals(front);
-            if (menuDown) ui.post(() -> {
-                closed = true;
-                render();
-            });
+            menuDown = pill.getVisibility() == View.VISIBLE && !showing.isEmpty();
+            if (menuDown) {
+                final String key = showing;
+                ui.post(() -> close(key));
+            }
             return menuDown;
         }
         boolean mine = menuDown;
         menuDown = false;
         return mine;
+    }
+
+    private void close(String key) {
+        // Only what could still come back is worth remembering.
+        Set<String> keep = new HashSet<>();
+        Set<String> had = closed();
+        for (Sports.Fixture f : Sports.load(c).fixtures) if (had.contains(f.closeKey())) keep.add(f.closeKey());
+        keep.add(key);
+        Apps.prefs(c).edit().putStringSet(CLOSED, keep).apply();
+        render();
+    }
+
+    private Set<String> closed() {
+        return Apps.prefs(c).getStringSet(CLOSED, java.util.Collections.<String>emptySet());
     }
 
     /** Anything new: fetch what is due, redraw, and come back when something can change. */
@@ -194,8 +211,9 @@ final class Scores {
             hide();
             return next;
         }
-        final Sports.Fixture f = Sports.headline(d, now);
+        final Sports.Fixture f = Sports.headline(d, now, closed());
         if (f != null) {
+            showing = f.closeKey();
             show(f.moment(), f.change(), small -> match(f, small));
             return next;
         }
@@ -203,9 +221,14 @@ final class Scores {
         if (cd.kind == Countdown.Kind.HIDDEN) {
             hide();
         } else {
-            // Opened for a new stage, not for every tick of the clock.
             final Sports.Fixture on = session(d, cd.session.start);
+            showing = on != null ? on.closeKey() : Sports.F1 + cd.session.start;
+            if (closed().contains(showing)) {
+                hide();
+                return next;
+            }
             boolean order = cd.kind == Countdown.Kind.UNDERWAY && on != null && !on.top.isEmpty();
+            // Opened for a new stage, not for every tick of the clock.
             show(cd.kind + cd.session.name + cd.session.start + (order ? on.lap.equals("Finished") : ""),
                     order ? on.top + on.lap : cd.text, small -> {
                         if (order) order(on, small);
@@ -217,7 +240,7 @@ final class Scores {
 
     private boolean wanted() {
         SharedPreferences p = Apps.prefs(c);
-        if (closed || p.getBoolean("scores.off", false)) return false;
+        if (p.getBoolean("scores.off", false)) return false;
         // The Sports view shows it all already.
         if (c.getPackageName().equals(front) && frontClass.endsWith(".Scoreboard")) return false;
         for (String pkg : p.getString("scores.hide", "").split(",")) {
@@ -338,11 +361,23 @@ final class Scores {
             int colour = bright ? TEXT : SOFT;
             String score = tennis ? "" : Innings.side(all, a);
             if (small) {
-                if (!a) add(one, words("", 1, 400, 0), px(tennis ? 10 : 16));
-                if (tennis && !a) {
-                    add(one, words(f.sets(), 21, 600, TEXT), 0);
-                    add(one, badge(key, code, 18, colour), px(10));
+                if (tennis) {
+                    // Flag, name, sets, name, flag. Sets already played step back behind the one being played.
+                    TextView who = words(Sports.playerCode(name), 21, 600, colour);
+                    if (a) {
+                        add(one, badge(key, "", 18, colour), 0);
+                        add(one, who, px(9));
+                        String[] sets = f.sets().split(" ");
+                        for (int k = 0; k < sets.length; k++) {
+                            boolean past = f.live() && k < sets.length - 1;
+                            add(one, words(sets[k], 21, 600, past ? SOFT : TEXT), px(16));
+                        }
+                    } else {
+                        add(one, who, px(16));
+                        add(one, badge(key, "", 18, colour), px(9));
+                    }
                 } else {
+                    if (!a) add(one, words("", 1, 400, 0), px(16));
                     add(one, badge(key, code, 18, colour), 0);
                     if (!score.isEmpty()) add(one, words(score, 21, 600, colour), px(9));
                     if (bat != null && bat.a == a) add(one, words(bat.overs() + " ov", 18, 500, SOFT), px(8));

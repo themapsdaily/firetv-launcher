@@ -1145,7 +1145,10 @@ public final class Home extends Activity {
         panel.square(R.drawable.p_wifi, "Wi-Fi", online() ? "Connected" : "Not connected", inputs != Guard.canSleep(),
                 () -> launch(new Intent(Settings.ACTION_WIFI_SETTINGS)));
         panel.space(8);
-        it[1] = panel.toggle(R.drawable.p_score, "Live score pill", !off("scores.off"), () -> it[1].on(flip("scores.off")));
+        it[1] = panel.toggle(R.drawable.p_score, "Live score pill", !off("scores.off"), () -> {
+            it[1].on(flip("scores.off"));
+            Apps.prefs(this).edit().remove(Scores.CLOSED).apply();     // matches closed with the menu button come back
+        });
         it[2] = panel.toggle(R.drawable.p_volume, "Half-step volume", !off("volume.off"), () -> it[2].on(flip("volume.off")));
         panel.rule();
         final int settings = panel.count();

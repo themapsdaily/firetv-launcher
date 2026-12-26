@@ -124,7 +124,7 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - It opens again only for a wicket, a new innings, a break in play, a finished set or the result. Runs just change the small line.
 - A result, or the score at stumps, stays 20 minutes. At stumps ESPN is asked every 15 minutes, so the chip comes back when play does.
 - Never takes remote focus.
-- **Close it:** over another app, the menu button (three lines) hides it until Home is back in front. Over the app, menu reaches the app as usual once the pill is hidden.
+- **Close it:** the menu button (three lines), on Home or over any app, hides that match or session until it ends; other matches still show (2026-12-26). Once the pill is hidden, menu works as usual. Turning the pill off and on in the quick panel brings closed matches back.
 - Hidden on the Sports view, which shows it all already.
 
 **How it works**
@@ -140,7 +140,7 @@ Open items for the custom Fire TV UI (`home/`). Status key: **Open** (not starte
 - [x] Compact chip, with the fade and pop-back.
 - [x] Flags, both sides, overs, and the innings worked out from ESPN's innings list instead of its score text (`Innings.java`, unit tests on real matches).
 - [x] Turn it off, or off per app.
-- [x] Close it with the menu button until back on Home (tested on the emulator).
+- [x] Close it with the menu button, per match (tested on the emulator).
 - [ ] **Test on the real remote:** during a live match, open Netflix and press menu.
 - [ ] Games line, once Games mode exists (section 4).
 

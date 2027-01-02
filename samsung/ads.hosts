@@ -1,0 +1,63 @@
+# Samsung Tizen TV Ad, Telemetry, ACR & Samsung TV Plus DNS Blocklist
+#
+# Curated for Samsung Crystal UHD (UA43DUE70BKLXL / DU7000, Tizen 8.0)
+# Based on HaGeZi Samsung native tracker list and community repos:
+#   - ardazeytin/samsung-tizen-tv-debloat
+#   - ramosand/samsung-debloat
+#
+# How to use:
+#   1. Import into Pi-hole, AdGuard Home, NextDNS, or your router's DNS blocklist.
+#   2. IMPORTANT: Modern Samsung TVs sometimes bypass DHCP DNS with hardcoded
+#      resolvers (8.8.8.8 / 1.1.1.1) or DNS-over-TLS (port 853). On your router:
+#        - Redirect outbound UDP/TCP port 53 to your local DNS filter
+#        - Block outbound TCP port 853 (DoT)
+#   3. If a streaming app or Samsung account sign-in breaks, comment out the
+#      offending domain (especially items in the Optional section).
+
+# --- Ads & Home Screen Banners ---
+0.0.0.0 ads.samsungads.com
+0.0.0.0 ad.samsungadhub.com
+0.0.0.0 samsungads.com
+0.0.0.0 config.samsungads.com
+0.0.0.0 events.samsungads.com
+0.0.0.0 log-ingestion.samsungacr.com
+0.0.0.0 log-ingestion-eu.samsungacr.com
+0.0.0.0 samsungadhub.com
+0.0.0.0 rd.samsungadhub.com
+0.0.0.0 httpool.com
+
+# --- ACR (Automatic Content Recognition) & Telemetry ---
+0.0.0.0 acr0.samsungcloudsolution.com
+0.0.0.0 abtauthprd.samsungcloudsolution.com
+0.0.0.0 log-1.samsungacr.com
+0.0.0.0 log-2.samsungacr.com
+0.0.0.0 log-3.samsungacr.com
+0.0.0.0 syncplus.samsungacr.com
+0.0.0.0 samsungacr.com
+0.0.0.0 notices.samsungcloudsolution.com
+0.0.0.0 osb-v2.samsungqbe.com
+0.0.0.0 osb-ussvc-v2.samsungqbe.com
+0.0.0.0 lcprd1.samsungcloudsolution.net
+0.0.0.0 rwww.samsungotn.net
+
+# --- Samsung TV Plus ---
+0.0.0.0 tvplus.samsung.com
+0.0.0.0 linear-tvplus.samsung.com
+0.0.0.0 tvplus-static.samsung.com
+0.0.0.0 us-tvplus.samsung.com
+0.0.0.0 in-tvplus.samsung.com
+0.0.0.0 api.tvplus.samsung.com
+0.0.0.0 channels.tvplus.samsung.com
+0.0.0.0 epg.tvplus.samsung.com
+
+# --- Optional / Aggressive (uncomment only if you don't use SmartThings/Store/Updates) ---
+# 0.0.0.0 config.samsungcloudsolution.com
+# 0.0.0.0 samsungcloudsolution.com
+# 0.0.0.0 samsungcloudsolution.net
+# 0.0.0.0 otn.samsungcloudcdn.com
+# 0.0.0.0 gpm.samsungqbe.com
+# 0.0.0.0 samsungqbe.com
+# 0.0.0.0 osb-apps.samsungqbe.com
+# 0.0.0.0 tvx.adgrx.com
+# 0.0.0.0 analytics.samsungknox.com
+# 0.0.0.0 api.samsungcloud.com

@@ -27,5 +27,7 @@ taste/request_token.txt
 taste/*.log
 __pycache__/
 
-# Samsung TV pairing token.
+# Samsung TV pairing token, cached LAN host, and downloaded SDB binary.
 samsung/.token
+samsung/.host
+samsung/tools/
